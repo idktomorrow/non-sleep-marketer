@@ -70,6 +70,7 @@ class StoredComment:
     reply_text: str | None
     handled_at: datetime | None
     handled_by: str | None
+    attempts: int = 0  # 보내기 전 단계 일시 오류로 다시 미룬 횟수(C62)
 
 
 class Repository:
@@ -520,13 +521,16 @@ class Repository:
         if not changed:
             raise InvalidTransitionError("검토 대기 중인 콘텐츠만 고칠 수 있습니다")
 
-    def count_contents_between(self, start: datetime, end: datetime) -> int:
-        return int(
-            self.db.execute(
-                "SELECT count(*) FROM contents WHERE created_at >= ? AND created_at < ?",
-                [to_db(start), to_db(end)],
-            )[0][0]
-        )
+    def count_contents_between(
+        self, start: datetime, end: datetime, status: str | None = None
+    ) -> int:
+        """그 사이에 만든 원고 수. status를 주면 그 상태인 것만(C62: 오늘 폐기한 수)."""
+        sql = "SELECT count(*) FROM contents WHERE created_at >= ? AND created_at < ?"
+        params: list = [to_db(start), to_db(end)]
+        if status is not None:
+            sql += " AND status = ?"
+            params.append(status)
+        return int(self.db.execute(sql, params)[0][0])
 
     def recent_templates(self, limit: int = 3) -> list[str]:
         """최근 콘텐츠의 템플릿, 최신순."""
@@ -864,7 +868,8 @@ class Repository:
 
     _COMMENT_COLS = (
         "id, platform, external_id, post_external_id, author_id, author_name, text, created_at, "
-        "status, category, confidence, action, reason, reply_text, handled_at, handled_by"
+        "status, category, confidence, action, reason, reply_text, handled_at, handled_by, "
+        "coalesce(attempts, 0)"
     )
 
     def _row_to_stored(self, r: tuple) -> StoredComment:
@@ -887,7 +892,16 @@ class Repository:
             reply_text=r[13],
             handled_at=from_db(r[14]),
             handled_by=r[15],
+            attempts=int(r[16]),
         )
+
+    def bump_comment_attempts(self, key: str) -> int:
+        """보내기 전 단계 일시 오류로 다음 회차에 미룬 횟수를 1 올리고 새 값을 돌려준다(C62)."""
+        rows = self.db.execute(
+            "UPDATE comments SET attempts = coalesce(attempts, 0) + 1 WHERE id = ? RETURNING attempts",
+            [key],
+        )
+        return int(rows[0][0]) if rows else 0
 
     def get_comment(self, key: str) -> StoredComment | None:
         rows = self.db.execute(f"SELECT {self._COMMENT_COLS} FROM comments WHERE id = ?", [key])

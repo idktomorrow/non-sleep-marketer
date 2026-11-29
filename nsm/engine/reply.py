@@ -7,12 +7,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import html
 import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from nsm.domain.errors import KindedError
+from nsm.domain.errors import ERROR_KINDS, KindedError
 from nsm.domain.models import COMMENT_CATEGORIES, Comment
 from nsm.domain.policy import COMPLAINT_SCOPES, decide_comment, find_banned, local, should_act
 from nsm.engine.context import JobContext, JobResult, is_interrupted, is_page_failure
@@ -278,7 +279,10 @@ def run_reply(ctx: JobContext, manual: bool = False) -> JobResult:
             try:
                 outcome = _handle(ctx, adapter, c)
             except Exception as e:  # noqa: BLE001  한 댓글 실패가 나머지를 막지 않게
-                # 표(ADR 0054): 요청 제한만 쉬었다 다시, 나머지는 다시 보내지 않고 그 댓글을 사람에게(C23)
+                # 표(ADR 0054): 요청 제한만 쉬었다 다시, 나머지는 다시 보내지 않고 그 댓글을 사람에게(C23).
+                # 보내기 전 단계의 일시 오류는 'new'로 두고 다음 회차에 다시, 2회까지(C62)
+                until = rest_until(e)
+                tries, exhausted = (None, False) if until else _retry_pre_send(ctx, c, e)
                 diag = record_incident(
                     ctx,
                     platform,
@@ -286,19 +290,37 @@ def run_reply(ctx: JobContext, manual: bool = False) -> JobResult:
                     "reply",
                     e,
                     "쉬고 나서 다시"
-                    if rest_until(e)
+                    if until
+                    else "다음 댓글 확인에 다시(보내기 전 단계)"
+                    if tries is not None
                     else "그 댓글을 사람 확인으로(다시 보내지 않음)",
                 )
                 diagnoses += [diag] if diag else []
-                if until := rest_until(e):
+                if until:
                     # 댓글 탓이 아니다: 'new'로 남겨 쉬고 나서 처리한다. 남은 댓글도 막히니 여기서 그만
                     waits.append(resting(ctx, platform, until))
                     break
+                if tries is not None:
+                    log.warning(
+                        "댓글 %s 보내기 전 단계 일시 오류, 다음 회차에 다시(%d/%d): %s",
+                        c.external_id,
+                        tries,
+                        PRE_SEND_RETRIES,
+                        e,
+                    )
+                    result.counts["pre_send_retry"] = result.counts.get("pre_send_retry", 0) + 1
+                    continue  # 'new' 그대로. 알림 없음
                 result.note(e)
                 log.warning("댓글 처리 실패 %s: %s", c.external_id, e)
                 result.errors.append(f"댓글 {c.external_id}: {e}")
                 ctx.repo.update_comment(
-                    ctx.repo.comment_key(c), status="escalated", reason=f"자동 처리 실패: {e}"[:300]
+                    ctx.repo.comment_key(c),
+                    status="escalated",
+                    reason=(
+                        f"자동 처리 실패({PRE_SEND_RETRIES}회 재시도 뒤): {e}"
+                        if exhausted
+                        else f"자동 처리 실패: {e}"
+                    )[:300],
                 )
                 outcome = "escalated"
             counts[outcome] += 1
@@ -364,10 +386,67 @@ def _complaint_scope(ctx: JobContext, c: Comment) -> str | None:
     return cls.label
 
 
+# 보내기 전 단계(분류·답글 문구 생성)의 일시 오류는 댓글을 'new'로 두고 다음 회차에 다시 한다(C62, ADR 0082).
+# 아직 아무것도 보내지 않아 다시 해도 안전하다. ADR 0054의 "다시 보내지 않음"은 보내기 단계에만 맞다
+PRE_SEND_RETRIES = 2
+PRE_SEND = "nsm_pre_send"  # 예외에 붙이는 표시. kind_of·rest_until은 원래 예외를 그대로 본다
+
+
+def _mark_pre_send(e: BaseException) -> None:
+    with contextlib.suppress(Exception):  # 속성을 못 붙이는 예외는 지금처럼(사람 확인)
+        setattr(e, PRE_SEND, True)
+
+
+def is_pre_send(e: BaseException) -> bool:
+    return bool(getattr(e, PRE_SEND, False))
+
+
+# 다시 해 볼 만한 API 상태: 시간 초과·충돌·요청 한도(쉬는 시각을 모를 때)·서버 오류·과부하(529)
+_RETRY_STATUS = {408, 409, 429}
+
+
+def pre_send_transient(e: BaseException) -> bool:
+    """보내기 전 단계에서 다시 해 볼 만한 실패인가(C62 리뷰).
+
+    `kind_of`의 "transient"는 쓰지 않는다: 종류 없는 AdapterError를 일시로 보지만, 분류·답글 생성에서
+    AdapterError는 거절·잘림·형식 오류(같은 댓글이면 또 남)이고, Anthropic 5xx·과부하는 반대로
+    config_or_bug로 본다. 원고 만들기(`generate._make_one`)와 같은 갈래로 나눈다.
+    """
+    k = getattr(e, "kind", None)
+    if k in ERROR_KINDS:
+        return k == "transient"  # 어댑터가 종류를 붙였으면 그대로
+    status = getattr(e, "status_code", None)
+    if isinstance(status, int):
+        return status in _RETRY_STATUS or status >= 500
+    name = type(e).__name__
+    if any(w in name for w in ("Timeout", "Connection", "Overloaded", "InternalServer")):
+        return True
+    return isinstance(e, (TimeoutError, ConnectionError)) or (
+        isinstance(e, OSError) and type(e).__module__ == "builtins"
+    )
+
+
+def _retry_pre_send(ctx: JobContext, c: Comment, e: BaseException) -> tuple[int | None, bool]:
+    """(새 횟수 또는 None, 재시도를 다 썼나). 보내기 전 단계 일시 오류이고 남았으면 횟수를 올린다."""
+    if not is_pre_send(e) or not pre_send_transient(e):
+        return None, False
+    key = ctx.repo.comment_key(c)
+    stored = ctx.repo.get_comment(key)
+    if stored is None:
+        return None, False
+    if stored.attempts >= PRE_SEND_RETRIES:
+        return None, True
+    return ctx.repo.bump_comment_attempts(key), False
+
+
 def _handle(ctx: JobContext, adapter, c: Comment) -> str:
     key = ctx.repo.comment_key(c)
     s = ctx.config.settings
-    cls = ctx.comment_classifier.classify(c.text, list(COMMENT_CATEGORIES), INSTRUCTION)  # type: ignore[union-attr]
+    try:
+        cls = ctx.comment_classifier.classify(c.text, list(COMMENT_CATEGORIES), INSTRUCTION)  # type: ignore[union-attr]
+    except Exception as e:
+        _mark_pre_send(e)  # 보내기 전: 일시 오류면 다음 회차에 다시(C62)
+        raise
     category = cls.label
     if category not in COMMENT_CATEGORIES:
         category = "question"
@@ -426,6 +505,7 @@ def _handle(ctx: JobContext, adapter, c: Comment) -> str:
         note_key_error(
             ctx, e, title="Claude API 키 오류"
         )  # 키 거절이면 바로 알림(C53), 처리는 예전대로
+        _mark_pre_send(e)  # 보내기 전: 일시 오류면 다음 회차에 다시(C62)
         raise
     banned = find_banned([text], ctx.config.persona)
     if banned or not text.strip():

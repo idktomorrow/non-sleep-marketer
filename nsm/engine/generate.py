@@ -142,6 +142,11 @@ def _check_rules(
     return (again, v2) if len(v2) <= len(violations) else (gen, violations)
 
 
+# 폐기한 원고를 대신할 원고를 하루에 몇 건까지 더 만들지(C62, ADR 0082). 폐기만큼 목표를 올리되 이 수까지.
+# 상한이 없으면 폐기를 반복할 때마다 비용이 든다(비용 상한이 마지막 울타리지만 그 전에 멈춘다)
+REGEN_PER_DAY = 2
+
+
 def run_generate(ctx: JobContext, manual: bool = False) -> JobResult:
     """자동 실행은 하루 목표(플랫폼 쿼터 중 최대)까지 만든다. 사람이 "지금 실행"으로 부르면(manual)
     목표와 상관없이 1건을 더 만든다(비용 상한·쓸 자료는 그대로 지킨다, ADR 0030)."""
@@ -160,6 +165,13 @@ def run_generate(ctx: JobContext, manual: bool = False) -> JobResult:
     target = daily_content_target(s.enabled_platforms, s.quotas)
     if manual:
         target = ctx.repo.count_contents_between(start, end) + 1
+    else:
+        # 오늘 폐기한 원고만큼 목표를 올린다(하루 REGEN_PER_DAY까지, C62). made_today는 상태 무관 누계라
+        # 폐기분도 세므로, 올리지 않으면 아침 원고를 폐기한 날은 대체 원고가 안 나왔다
+        discarded = ctx.repo.count_contents_between(start, end, status="discarded")
+        allowance = min(discarded, REGEN_PER_DAY)
+        target += allowance
+        result.counts["regen_allowance"] = allowance
     created: list[str] = []
     # 그날 목표와 멈춘 이유(C46): 목표에 못 미쳐 끝나도 실행 기록에서 이유를 알 수 있게
     result.counts["target"] = target

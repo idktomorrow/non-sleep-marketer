@@ -40,36 +40,39 @@ def _duckdb() -> Check:
 UNREADABLE = "unreadable"  # 설정 파일이 있는데 못 읽음: 실계정인지 알 수 없다
 
 
-def _load() -> AppConfig | str | None:
-    """설정을 한 번만 읽는다(C61 리뷰). 없으면 None, 못 읽으면 UNREADABLE."""
+def _load() -> tuple[AppConfig | str | None, list[str]]:
+    """설정을 한 번만 읽는다(C61 리뷰). 없으면 None, 못 읽으면 UNREADABLE.
+    nsm run과 같은 관대한 읽기(C62): 짧은 창은 (설정, [경고])로 온다."""
     from nsm.config.paths import config_path
-    from nsm.config.store import load_config
+    from nsm.config.store import load_config_tolerant
 
     p = config_path()
     if not p.exists():
-        return None
+        return None, []
     try:
-        return load_config(p)
+        return load_config_tolerant(p)
     except Exception:  # noqa: BLE001  이유는 _config가 보여 준다
-        return UNREADABLE
+        return UNREADABLE, []
 
 
-def _config(loaded: AppConfig | str | None = None) -> Check:
-    """loaded: run_checks가 읽어 둔 설정(읽었으면 다시 읽지 않음). 못 읽었으면 이유를 보이려고 한 번 더."""
+def _config(loaded: AppConfig | str | None = None, warnings: list[str] | None = None) -> Check:
+    """loaded: run_checks가 읽어 둔 설정(읽었으면 다시 읽지 않음). 못 읽었으면 이유를 보이려고 한 번 더.
+    켜지지만 저장 규칙에 안 맞으면(warnings) WARN(C62): nsm run은 경고 배너와 함께 켜진다."""
     from nsm.config.paths import config_path
 
     p = config_path()
     if not p.exists():
         return Check("설정 파일", "FAIL", f"{p} 없음. `nsm init`을 실행하세요")
-    if isinstance(loaded, AppConfig):
-        return Check("설정 파일", "OK", str(p))
-    try:
-        from nsm.config.store import load_config
+    if not isinstance(loaded, AppConfig):
+        try:
+            from nsm.config.store import load_config_tolerant
 
-        load_config(p)
-        return Check("설정 파일", "OK", str(p))
-    except Exception as e:  # noqa: BLE001
-        return Check("설정 파일", "FAIL", str(e))
+            loaded, warnings = load_config_tolerant(p)
+        except Exception as e:  # noqa: BLE001
+            return Check("설정 파일", "FAIL", str(e))
+    if warnings:
+        return Check("설정 파일", "WARN", f"{p} · {warnings[0]}(켜지기는 합니다)")
+    return Check("설정 파일", "OK", str(p))
 
 
 def _secrets() -> Check:
@@ -170,6 +173,6 @@ CHECKS = [_python, _duckdb, _secrets, _chromium, _fonts]
 
 
 def run_checks() -> list[Check]:
-    cfg = _load()
+    cfg, warnings = _load()
     py, duck, *rest = (c() for c in CHECKS)
-    return [py, duck, _config(cfg), *rest, _aside(cfg), _accounts(cfg)]
+    return [py, duck, _config(cfg, warnings), *rest, _aside(cfg), _accounts(cfg)]

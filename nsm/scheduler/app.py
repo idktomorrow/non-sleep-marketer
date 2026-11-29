@@ -222,6 +222,10 @@ class JobScheduler:
         self.scheduler.add_job(wrapper, DateTrigger(run_date=datetime.now().astimezone()))
         return fut
 
+    def run_auto(self, name: str, prefix: str = "") -> Future:
+        """예약 실행과 같은(manual 아님) 실행을 지금 한 번(C62: 폐기 뒤 대체 원고). Future 결과는 JobResult."""
+        return self.submit(lambda: self._run(name, prefix=prefix))
+
     def run_now(self, name: str, arg: str | None = None) -> Future:
         """대시보드 "지금 실행": 사람이 부른 실행(manual). Future 결과는 JobResult.
 

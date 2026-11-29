@@ -79,7 +79,8 @@ CREATE TABLE IF NOT EXISTS comments (
     reply_text VARCHAR,
     reply_external_id VARCHAR,
     handled_at TIMESTAMP,
-    handled_by VARCHAR                 -- 'policy' | 'human'
+    handled_by VARCHAR,                -- 'policy' | 'human'
+    attempts INTEGER DEFAULT 0         -- 보내기 전 단계 일시 오류로 미룬 횟수(C62)
 );
 
 CREATE TABLE IF NOT EXISTS reply_counts (
