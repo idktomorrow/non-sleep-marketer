@@ -453,3 +453,34 @@ def test_discard_does_not_regenerate_for_old_draft_or_over_cap(env, clock) -> No
     assert calls == [1, 1]
     _post(env, "/review/x2/discard")  # 오늘 폐기 3건째: 상한(2)을 다 씀
     assert calls == [1, 1]
+
+
+def test_run_now_still_runs_while_discard_replacement_runs(env) -> None:
+    """폐기 대체(자동) 실행이 도는 중이어도 사람이 누른 원고 만들기는 1건 더(C62 리뷰, ADR 0030)."""
+    calls: list[str] = []
+    env["state"].job_names = frozenset({"generate"})
+    env["state"].regenerate = lambda: Future()
+    env["state"].run_job_now = lambda name: (calls.append(name), Future())[1]
+    _post(env, "/review/c1/discard")
+    assert [r.detail for r in env["state"].manual_runs] == ["폐기 대체"]
+    _post(env, "/jobs/generate/run")
+    assert calls == ["generate"]
+
+
+def test_config_warning_stays_when_merged_config_still_breaks_rule(env) -> None:
+    """화면 칸은 통과했지만 합쳐 쓴 결과에 파일의 짧은 창이 들어오면 배너는 남는다(C62 리뷰)."""
+    from nsm.app.settings_form import form_values
+    from nsm.config.schema import AppConfig
+
+    cfg = env["holder"]["cfg"]
+    raw = cfg.model_dump(mode="json")
+    raw["persona"]["active_hours"] = [{"start": "09:00:00", "end": "09:30:00"}]
+    short = AppConfig.model_validate(raw, context={"lenient_windows": True})
+
+    def merged_set(_new) -> None:  # merge_save가 파일의 손편집 창을 끌어온 것처럼
+        env["holder"]["cfg"] = short
+
+    env["state"].set_config = merged_set
+    env["state"].config_warnings = ["짧은 창"]
+    assert _post(env, "/settings", **form_values(cfg)).status_code == 303
+    assert len(env["state"].config_warnings) == 1 and "60분" in env["state"].config_warnings[0]

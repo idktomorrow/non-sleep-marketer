@@ -401,7 +401,7 @@ def run_forever() -> None:
     from nsm.adapters.notify.windows import DesktopNotifier
     from nsm.app.folder_picker import cancel_picker
     from nsm.app.server import AppState, create_app
-    from nsm.config.store import merge_save
+    from nsm.config.store import live_config, merge_save
     from nsm.engine.publish import recover_interrupted
     from nsm.engine.reply import recover_interrupted_replies
     from nsm.engine.runner import JOBS
@@ -444,8 +444,9 @@ def run_forever() -> None:
 
         def set_config(new: AppConfig) -> None:
             # 바뀐 항목만 지금 파일 위에 합쳐 쓴다(C62, 외부 검토 1-12): 손으로 고친 다른 칸을 지킨다.
-            # 메모리 설정도 합친 결과로 바꿔, 파일의 손편집 값이 다음 저장 때 다시 덮이지 않게 한다
-            new = merge_save(ctx.config, new)
+            # 메모리 설정도 합친 결과로 바꾼다. 켤 때만 쓰는 칸(dry_run·계정·시간대 등)은 메모리 값을 지킨다
+            # (부품은 옛 값으로 도므로). 다음 저장도 메모리와 견주므로 파일의 손편집 값은 덮이지 않는다
+            new = live_config(merge_save(ctx.config, new), ctx.config, new)
             old, ctx.config = ctx.config, new
             # 문서 색인 시각(rag.index_time)도 예약을 다시 건다(C40). 따라잡기는 점검마다 ctx.config를 읽는다
             if (

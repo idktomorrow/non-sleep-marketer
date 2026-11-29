@@ -80,6 +80,7 @@ from nsm.config.presets import DEFAULT_PRESET, PresetError, PresetStore, check_n
 from nsm.config.presets import same as preset_same
 from nsm.config.schema import AppConfig
 from nsm.config.secrets import SecretStore
+from nsm.config.store import strict_problems
 from nsm.domain.models import GeneratedContent, Platform
 from nsm.domain.policy import find_banned, local, local_day_bounds
 from nsm.engine import key_watch
@@ -676,7 +677,9 @@ def create_app(state: AppState) -> FastAPI:
             return resp
         old_folder = state.get_config().settings.backup_copy_dir
         state.set_config(new)
-        state.config_warnings = []  # 저장 규칙(엄격)을 지났다: 켤 때의 설정 경고 배너를 내린다(C62)
+        # 화면 칸은 엄격 검사를 지났다. 다만 합쳐 쓴 결과에 파일의 손편집 값(짧은 창 등)이 들어올 수 있어
+        # 합친 결과로 다시 본다(C62 리뷰). 통과하면 켤 때의 설정 경고 배너가 내려간다
+        state.config_warnings = strict_problems(state.get_config())
         folder = new.settings.backup_copy_dir
         # 쓰기 확인(임시 파일)은 값이 바뀐 때만: 다른 칸을 저장할 때마다 동기화 폴더를 건드리지 않게
         problem = (
@@ -721,9 +724,9 @@ def create_app(state: AppState) -> FastAPI:
             raise HTTPException(503, "스케줄러가 없습니다")
         if name not in state.job_names:
             raise HTTPException(404, f"알 수 없는 잡: {name}")
-        # 두 번 눌러도 한 번만(C62): 작업 스레드가 하나라 차례로 두 번 돌고, 원고 만들기는 1건이 더 생긴다
-        busy = any(r.name == name and r.finished is None for r in state.manual_runs)
-        if not busy:
+        # 두 번 눌러도 한 번만(C62): 작업 스레드가 하나라 차례로 두 번 돌고, 원고 만들기는 1건이 더 생긴다.
+        # 사람이 누른 실행끼리만 본다(폐기 대체 실행이 도는 중이어도 "지금 실행"은 1건 더, ADR 0030)
+        if not _running(name, detail=""):
             _track(name, state.run_job_now(name))
         # 누른 화면에 그대로 머물며 진행 상황을 본다(실행 기록으로 보내지 않음)
         return back(_local_path(request.headers.get("referer")) or "/")
@@ -739,12 +742,16 @@ def create_app(state: AppState) -> FastAPI:
         except KeywordError as e:
             return back(path.split("?")[0] + "?" + urlencode({"kw_error": str(e)}))
         # 두 번 눌러도 같은 키워드를 두 번 돌리지 않는다(검색·판정 비용, 남은 자료로 두 번째 원고)
-        busy = any(
-            r.name == "keyword" and r.detail == kw and r.finished is None for r in state.manual_runs
-        )
-        if not busy:
+        if not _running("keyword", detail=kw):
             _track("keyword", state.run_keyword_now(kw), detail=kw)
         return back(path)
+
+    def _running(name: str, detail: str | None = None) -> bool:
+        """같은 실행이 아직 끝나지 않았나. detail이 None이면 내용과 상관없이 그 이름이면."""
+        return any(
+            r.name == name and r.finished is None and (detail is None or r.detail == detail)
+            for r in state.manual_runs
+        )
 
     def _track(name: str, future: Future, detail: str = "") -> None:
         run = ManualRun(
@@ -1111,8 +1118,8 @@ def create_app(state: AppState) -> FastAPI:
             return  # 어제 원고: 오늘 목표와 상관없다
         if state.repo.count_contents_between(start, end, status="discarded") > REGEN_PER_DAY:
             return  # 상한을 다 썼다: 돌려도 만들 것이 없다
-        if any(r.name == "generate" and r.finished is None for r in state.manual_runs):
-            return  # 원고 만들기가 이미 돌고 있다
+        if _running("generate"):
+            return  # 원고 만들기가 이미 돌고 있다(사람이 누른 것이든 폐기 대체든)
         _track("generate", state.regenerate(), detail="폐기 대체")
 
     def _save_edit(cid: str, g: GeneratedContent) -> None:

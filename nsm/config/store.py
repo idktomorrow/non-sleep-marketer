@@ -155,12 +155,53 @@ def _apply_path(base: dict, path: tuple[str, ...], src: dict) -> None:
         node[path[-1]] = val
 
 
+# 켤 때 한 번만 읽어 부품을 만드는 칸(C62 리뷰). 파일에서 손으로 고친 값은 파일에 남지만, 켜진 프로세스의
+# 메모리 설정에는 끌어오지 않는다(어댑터·시계·예약은 옛 값으로 도는데 설정만 새 값이면 화면·점검이 어긋남)
+STARTUP_ONLY: tuple[tuple[str, ...], ...] = (
+    ("settings", "dry_run"),
+    ("settings", "accounts"),
+    ("settings", "enabled_platforms"),
+    ("settings", "browser_driver"),
+    ("settings", "timezone"),
+    ("settings", "dashboard_port"),
+)
+
+
+def live_config(merged: AppConfig, old: AppConfig, new: AppConfig) -> AppConfig:
+    """merge_save 결과를 켜진 프로세스의 메모리 설정으로(C62 리뷰). 이번 저장이 바꾸지 않은 STARTUP_ONLY 칸은
+    메모리(old) 값을 지킨다. 다음 저장도 old와 견주므로 파일의 손편집 값은 계속 남는다."""
+    a = old.model_dump(mode="json", exclude_none=True)
+    b = new.model_dump(mode="json", exclude_none=True)
+    m = merged.model_dump(mode="json", exclude_none=True)
+    changed = set(changed_paths(a, b))
+    for path_ in STARTUP_ONLY:
+        if path_ not in changed:
+            _apply_path(m, path_, a)
+    if m == merged.model_dump(mode="json", exclude_none=True):
+        return merged
+    return AppConfig.model_validate(m, context=LENIENT_WINDOWS)
+
+
+def _keep_copy(p: Path) -> None:
+    """통째로 덮기 전에 지금 파일을 config.yaml.bak으로 남긴다(C62 리뷰: 고치던 손편집을 잃지 않게)."""
+    try:
+        if p.exists():
+            bak = p.with_suffix(".yaml.bak")
+            bak.write_bytes(p.read_bytes())
+            log.warning(
+                "덮기 전 설정 파일을 %s로 남겼습니다(손으로 고친 값은 여기서 옮기세요)", bak
+            )
+    except OSError as e:
+        log.warning("설정 파일 사본을 남기지 못함: %s", e)
+
+
 def merge_save(old: AppConfig, new: AppConfig, path: Path | None = None) -> AppConfig:
     """대시보드 저장(C62, 외부 검토 1-12, ADR 0082): 이번에 바뀐 항목만 지금 파일 위에 합쳐 쓴다.
 
     nsm run 중에 config.yaml을 손으로 고친 값(계정, dry_run, browser_driver처럼 화면에 없는 칸)이 다음
     저장 때 메모리의 옛 값으로 돌아가지 않게 한다. 파일은 창 길이 하한만 풀어 읽는다(파일에 남은 짧은 창
-    때문에 다른 칸 저장이 막히지 않게). 파일이 없거나 못 읽으면 경고를 남기고 new를 통째로 쓴다.
+    때문에 다른 칸 저장이 막히지 않게). 파일이 없거나 못 읽으면 경고를 남기고 new를 통째로 쓴다
+    (있던 파일은 config.yaml.bak으로 먼저 남긴다).
     주석(# 줄)은 여전히 사라진다(yaml로 다시 쓰므로).
     """
     p = path or config_path()
@@ -175,6 +216,7 @@ def merge_save(old: AppConfig, new: AppConfig, path: Path | None = None) -> AppC
         log.warning(
             "설정 파일을 다시 읽지 못해 화면 값으로 통째로 씁니다(%s): %s", p, type(e).__name__
         )
+        _keep_copy(p)
         save_config(new, p)
         return new
     base = disk.model_dump(mode="json", exclude_none=True)
@@ -184,6 +226,7 @@ def merge_save(old: AppConfig, new: AppConfig, path: Path | None = None) -> AppC
         merged = AppConfig.model_validate(base, context=LENIENT_WINDOWS)
     except ValidationError as e:  # 손편집 값과 화면 값이 함께는 맞지 않음: 화면 값을 지킨다
         log.warning("합친 설정이 맞지 않아 화면 값으로 통째로 씁니다: %s", _first_error(e))
+        _keep_copy(p)
         save_config(new, p)
         return new
     save_config(merged, p)

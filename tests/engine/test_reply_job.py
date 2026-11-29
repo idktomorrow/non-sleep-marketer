@@ -334,10 +334,8 @@ def _only_c1(ctx: JobContext) -> None:
 
 
 def test_pre_send_transient_error_keeps_comment_new(ctx: JobContext) -> None:
-    from nsm.ports import AdapterError
-
     _only_c1(ctx)
-    ctx.comment_classifier = _FlakyClassifier(ctx.comment_classifier, AdapterError("timeout"))
+    ctx.comment_classifier = _FlakyClassifier(ctx.comment_classifier, TimeoutError("read timeout"))
     r = run_reply(ctx, manual=True)
     s = ctx.repo.get_comment("threads:c1")
     assert s.status == "new" and s.attempts == 1
@@ -348,10 +346,8 @@ def test_pre_send_transient_error_keeps_comment_new(ctx: JobContext) -> None:
 
 
 def test_pre_send_transient_error_escalates_on_third_failure(ctx: JobContext) -> None:
-    from nsm.ports import AdapterError
-
     _only_c1(ctx)
-    ctx.comment_classifier = _FlakyClassifier(ctx.comment_classifier, AdapterError("timeout"))
+    ctx.comment_classifier = _FlakyClassifier(ctx.comment_classifier, TimeoutError("read timeout"))
     run_reply(ctx, manual=True)
     run_reply(ctx, manual=True)
     assert ctx.repo.get_comment("threads:c1").attempts == 2
@@ -361,11 +357,9 @@ def test_pre_send_transient_error_escalates_on_third_failure(ctx: JobContext) ->
 
 
 def test_pre_send_retry_then_success(ctx: JobContext) -> None:
-    from nsm.ports import AdapterError
-
     _only_c1(ctx)
     ctx.comment_classifier = _FlakyClassifier(
-        ctx.comment_classifier, AdapterError("timeout"), times=1
+        ctx.comment_classifier, TimeoutError("read timeout"), times=1
     )
     run_reply(ctx, manual=True)
     run_reply(ctx, manual=True)
@@ -405,3 +399,35 @@ def test_send_stage_error_escalates_without_retry(ctx: JobContext) -> None:
     run_reply(ctx, manual=True)
     s = ctx.repo.get_comment("threads:c1")
     assert s.status == "escalated" and s.attempts == 0  # 보내기 단계: 다시 보내지 않음
+
+
+def test_pre_send_refusal_or_bad_output_is_not_retried(ctx: JobContext) -> None:
+    """분류·답글 생성의 AdapterError(거절·형식 오류)는 같은 댓글이면 또 나므로 바로 사람에게(C62 리뷰)."""
+    from nsm.ports import AdapterError
+
+    _only_c1(ctx)
+    ctx.comment_classifier = _FlakyClassifier(ctx.comment_classifier, AdapterError("JSON 아님"))
+    run_reply(ctx, manual=True)
+    s = ctx.repo.get_comment("threads:c1")
+    assert s.status == "escalated" and s.attempts == 0 and "재시도 뒤" not in s.reason
+
+
+def test_pre_send_transient_table() -> None:
+    from nsm.engine.reply import pre_send_transient
+    from nsm.ports import AdapterError
+
+    class Api(Exception):
+        def __init__(self, status: int) -> None:
+            super().__init__(f"status {status}")
+            self.status_code = status
+
+    class APITimeoutError(Exception):
+        pass
+
+    class Kinded(AdapterError):
+        kind = "transient"
+
+    for e in (Api(529), Api(500), Api(429), APITimeoutError(), TimeoutError(), Kinded("x")):
+        assert pre_send_transient(e), e
+    for e in (Api(400), Api(401), AdapterError("거절"), KeyError("x"), ValueError("x")):
+        assert not pre_send_transient(e), e

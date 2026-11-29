@@ -123,9 +123,9 @@ def _openai(secrets: SecretStore, model: str, out_dir: Path, sink: CostSink | No
 
 def _models() -> ModelSettings:
     try:
-        from nsm.config.store import load_config
+        from nsm.config.store import load_config_tolerant
 
-        return load_config().settings.models
+        return load_config_tolerant()[0].settings.models
     except Exception:  # noqa: BLE001  설정 전에도 키 확인은 할 수 있게
         return ModelSettings()
 

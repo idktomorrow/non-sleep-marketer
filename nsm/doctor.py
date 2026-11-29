@@ -63,19 +63,16 @@ def _config(loaded: AppConfig | str | None = None, warnings: list[str] | None = 
     p = config_path()
     if not p.exists():
         return Check("설정 파일", "FAIL", f"{p} 없음. `nsm init`을 실행하세요")
-    if isinstance(loaded, AppConfig):
-        if warnings:
-            return Check("설정 파일", "WARN", f"{p} · {warnings[0]}(켜지기는 합니다)")
-        return Check("설정 파일", "OK", str(p))
-    try:
-        from nsm.config.store import load_config_tolerant
+    if not isinstance(loaded, AppConfig):
+        try:
+            from nsm.config.store import load_config_tolerant
 
-        _, warns = load_config_tolerant(p)
-        if warns:
-            return Check("설정 파일", "WARN", f"{p} · {warns[0]}(켜지기는 합니다)")
-        return Check("설정 파일", "OK", str(p))
-    except Exception as e:  # noqa: BLE001
-        return Check("설정 파일", "FAIL", str(e))
+            loaded, warnings = load_config_tolerant(p)
+        except Exception as e:  # noqa: BLE001
+            return Check("설정 파일", "FAIL", str(e))
+    if warnings:
+        return Check("설정 파일", "WARN", f"{p} · {warnings[0]}(켜지기는 합니다)")
+    return Check("설정 파일", "OK", str(p))
 
 
 def _secrets() -> Check:

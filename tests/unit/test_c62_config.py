@@ -268,3 +268,42 @@ def test_run_auto_is_not_manual(monkeypatch) -> None:
     monkeypatch.setattr(s, "submit", now)
     assert s.run_auto("generate", prefix="폐기 대체 · ").result() == "done"
     assert seen == [("generate", {"prefix": "폐기 대체 · "})]  # manual 없음 = 하루 목표를 따른다
+
+
+# ------------------------------------------------------------ 리뷰 반영
+
+
+def test_live_config_keeps_startup_only_fields(tmp_path, app_config) -> None:
+    """파일에서 dry_run·계정을 손으로 고친 뒤 다른 칸을 저장하면, 파일에는 손편집 값이 남고
+    켜진 프로세스의 메모리는 켤 때 값을 지킨다(어댑터는 켤 때 만든 그대로라서)."""
+    from nsm.config.store import live_config
+
+    p = tmp_path / "config.yaml"
+    old = app_config
+    _write(p, old, settings__dry_run=not old.settings.dry_run, settings__accounts={"threads": "@x"})
+    new = old.model_copy(
+        update={"settings": old.settings.model_copy(update={"daily_cost_cap_usd": 2.5})}
+    )
+    merged = merge_save(old, new, p)
+    live = live_config(merged, old, new)
+    on_disk = load_config(p)
+    assert on_disk.settings.dry_run is not old.settings.dry_run
+    assert on_disk.settings.accounts == {"threads": "@x"}
+    assert live.settings.dry_run is old.settings.dry_run
+    assert live.settings.accounts == old.settings.accounts
+    assert live.settings.daily_cost_cap_usd == 2.5 == on_disk.settings.daily_cost_cap_usd
+    # 다음 저장도 메모리(live)와 견주므로 파일의 손편집 값은 계속 남는다
+    again = live.model_copy(
+        update={"persona": live.persona.model_copy(update={"enabled": not live.persona.enabled})}
+    )
+    merge_save(live, again, p)
+    assert load_config(p).settings.accounts == {"threads": "@x"}
+
+
+def test_whole_overwrite_keeps_backup_of_unreadable_file(tmp_path, app_config) -> None:
+    p = tmp_path / "config.yaml"
+    p.write_text("persona: [\n  # 고치는 중\n", encoding="utf-8")
+    merge_save(app_config, app_config, p)
+    bak = p.with_suffix(".yaml.bak")
+    assert bak.exists() and "고치는 중" in bak.read_text("utf-8")
+    assert load_config(p) == app_config
