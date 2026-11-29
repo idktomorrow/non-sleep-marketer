@@ -16,7 +16,7 @@ from pathlib import Path
 
 import duckdb
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # 버전 n-1 -> n 으로 올리는 SQL. schema.sql은 항상 최신 형태(새 설치용)이고,
 # 기존 사용자 DB는 여기 단계를 차례로 적용해 따라잡는다.
@@ -30,6 +30,8 @@ MIGRATIONS: dict[int, list[str]] = {
     7: [],  # doc_qa·doc_eval 표: schema.sql의 CREATE TABLE IF NOT EXISTS가 만든다(R3)
     # R3d: 검색 측정에서 뺀 유출 조각 수
     8: ["ALTER TABLE doc_eval ADD COLUMN IF NOT EXISTS leaked INTEGER DEFAULT 0"],
+    # C62: 댓글 보내기 전 단계 일시 오류 재시도 횟수
+    9: ["ALTER TABLE comments ADD COLUMN IF NOT EXISTS attempts INTEGER DEFAULT 0"],
 }
 
 

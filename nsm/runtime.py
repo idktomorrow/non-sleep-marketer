@@ -14,7 +14,7 @@ from nsm.config import paths
 from nsm.config.presets import PresetStore, workspace_db_path
 from nsm.config.schema import AppConfig
 from nsm.config.secrets import KeyringSecretStore, SecretStore
-from nsm.config.store import load_config
+from nsm.config.store import load_config_tolerant
 from nsm.domain.clock import SystemClock
 from nsm.engine.context import JobContext
 from nsm.store.db import Database
@@ -357,7 +357,9 @@ def run_job_once(job: str, arg: str | None = None) -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    cfg = load_config()
+    cfg, warnings = load_config_tolerant()  # 짧은 창은 경고만(C62)
+    for w in warnings:
+        log.warning("설정 경고: %s", w)
     db = open_workspace_db(cfg)  # 전환해 둔 프리셋의 DB(C29). nsm run이 켜져 있으면 잠겨 있다
     try:
         with ExitStack() as stack:
@@ -399,14 +401,17 @@ def run_forever() -> None:
     from nsm.adapters.notify.windows import DesktopNotifier
     from nsm.app.folder_picker import cancel_picker
     from nsm.app.server import AppState, create_app
-    from nsm.config.store import save_config
+    from nsm.config.store import merge_save
     from nsm.engine.publish import recover_interrupted
     from nsm.engine.reply import recover_interrupted_replies
     from nsm.engine.runner import JOBS
     from nsm.scheduler.app import JobScheduler
 
     _setup_logging()
-    cfg = load_config()
+    # 읽을 때는 관대하게, 저장할 때는 엄격하게(C62, ADR 0082): C61 전에 저장한 30분 창 때문에 켜기가 막히지 않게
+    cfg, config_warnings = load_config_tolerant()
+    for w in config_warnings:
+        log.warning("설정 경고: %s", w)
     port = cfg.settings.dashboard_port
     stopping = threading.Event()  # 끄는 중 표시(C33): 그 순간 돌던 잡의 오류는 "중단"으로 적는다
     url = f"http://127.0.0.1:{port}"
@@ -426,6 +431,8 @@ def run_forever() -> None:
         from nsm.adapters.notify.recording import RecordingNotifier
 
         ctx.notifier = RecordingNotifier(ctx.repo, notifier)
+        for w in config_warnings:  # 자동 시작이면 창이 안 보이므로 알림으로도 한 번(C62)
+            ctx.notifier.notify("설정 경고", f"설정 경고: {w}", "warn")
         recover_interrupted(ctx)
         recover_interrupted_replies(ctx)
         scheduler = JobScheduler(lambda: ctx, set(JOBS))
@@ -436,7 +443,9 @@ def run_forever() -> None:
         log.info("잡 %s 예약됨. 대시보드: %s", ", ".join(installed), url)
 
         def set_config(new: AppConfig) -> None:
-            save_config(new)
+            # 바뀐 항목만 지금 파일 위에 합쳐 쓴다(C62, 외부 검토 1-12): 손으로 고친 다른 칸을 지킨다.
+            # 메모리 설정도 합친 결과로 바꿔, 파일의 손편집 값이 다음 저장 때 다시 덮이지 않게 한다
+            new = merge_save(ctx.config, new)
             old, ctx.config = ctx.config, new
             # 문서 색인 시각(rag.index_time)도 예약을 다시 건다(C40). 따라잡기는 점검마다 ctx.config를 읽는다
             if (
@@ -480,6 +489,8 @@ def run_forever() -> None:
             ),
             secrets=secrets,
             get_rag=lambda: (ctx.embedder, ctx.answerer),  # 문서 질문(R3): 키를 바꾸면 새 것
+            config_warnings=list(config_warnings),  # "오늘" 화면 배너(C62)
+            regenerate=lambda: scheduler.run_auto("generate", prefix="폐기 대체 · "),
         )
 
         def on_secrets_changed() -> None:

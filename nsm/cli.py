@@ -118,11 +118,11 @@ def index(
 ) -> None:
     """문서 색인(개발·점검용, R1·R4): 문서·수집 자료·우리 글을 조각내고 Gemini 임베딩을 붙여 DB에 저장. 기본은 증분."""
     from nsm.config.presets import workspace_db_path
-    from nsm.config.store import load_config
+    from nsm.config.store import load_config_tolerant
     from nsm.rag.command import DbLockedError, IndexInputError, run_index
 
     with friendly_errors():
-        cfg = load_config()
+        cfg = _tolerant(load_config_tolerant)
     target = db or workspace_db_path(cfg)
     try:
         code = run_index(
@@ -146,6 +146,14 @@ def index(
     raise typer.Exit(code)
 
 
+def _tolerant(load):
+    """켤 때와 같은 관대한 읽기(C62): 짧은 창은 경고 한 줄만 보이고 계속한다."""
+    cfg, warnings = load()
+    for w in warnings:
+        typer.echo(f"설정 경고: {w}", err=True)
+    return cfg
+
+
 @app.command("ask")
 def ask(
     question: str = typer.Argument(..., help='묻고 싶은 것(예: "보호 모드가 뭐야")'),
@@ -154,11 +162,11 @@ def ask(
 ) -> None:
     """문서 검색(개발용, R2): 비슷한 조각을 점수·경로와 함께 보여 줍니다. 답은 만들지 않습니다(R3)."""
     from nsm.config.presets import workspace_db_path
-    from nsm.config.store import load_config
+    from nsm.config.store import load_config_tolerant
     from nsm.rag.command import DbLockedError, run_ask
 
     with friendly_errors():
-        cfg = load_config()
+        cfg = _tolerant(load_config_tolerant)
     try:
         code = run_ask(cfg, db or workspace_db_path(cfg), question, k=k, echo=typer.echo)
     except DbLockedError as e:

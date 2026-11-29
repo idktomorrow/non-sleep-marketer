@@ -26,7 +26,7 @@ class _Model(BaseModel):
 
 
 # 활동 시간 창 하나의 최소 길이(분). 수집·원고 만들기가 창 시작 +20분·+50분에 돌아서(engine.catch_up.at_offset)
-# 이보다 짧으면 매일 창 밖으로 판정돼 건너뛴다(C61, 외부 검토 1-18). 오프셋은 고치지 않고 입력만 막는다
+# 이보다 짧으면 매일 창 밖으로 판정돼 건너뛴다(C61, 외부 검토 1-6). 오프셋은 고치지 않고 입력만 막는다
 MIN_WINDOW_MINUTES = 60
 WINDOW_TOO_SHORT = (
     "활동 시간 창은 60분 이상이어야 합니다(수집·생성이 창 안에서 돌아야 해서): {window}"
@@ -65,15 +65,25 @@ def check_windows(
 # 짧은 창·틀린 시간대 때문에 설정 전체를 버리지 않게, 창은 정렬만 하고 시간대는 기본값으로 둔다.
 # 마법사가 활동 시간을 다시 물어(parse_windows) 규칙에 맞는 값으로 저장한다
 LENIENT = {"lenient": True}
+# 검사 문맥 {"lenient_windows": True}: 켤 때 읽기(C62, load_config_tolerant). 60분 하한(과 길이 0 거절)만
+# 풀고 시간대 오타는 그대로 거절한다. C61 전에 저장한 30분 창은 원고가 안 나오는 창일 뿐 위험하지 않아서
+# 켜기를 막지 않고 경고한다. 저장할 때(설정 화면·마법사)는 여전히 엄격하다
+LENIENT_WINDOWS = {"lenient_windows": True}
 DEFAULT_TIMEZONE = "Asia/Seoul"
 
 
 def _lenient(info: ValidationInfo) -> bool:
+    """마법사 문맥: 창도 시간대도 관대하게."""
     return bool(info.context and info.context.get("lenient"))
 
 
+def _lenient_windows(info: ValidationInfo) -> bool:
+    """창 길이만 관대하게(마법사 문맥이거나 켤 때 읽기 문맥)."""
+    return _lenient(info) or bool(info.context and info.context.get("lenient_windows"))
+
+
 def check_timezone(name: str) -> str:
-    """ZoneInfo로 열리는 이름만. 오타면 켤 때 스케줄러가 트레이스로 죽었다(C61, 외부 검토 1-6)."""
+    """ZoneInfo로 열리는 이름만. 오타면 켤 때 스케줄러가 트레이스로 죽었다(C61, 외부 검토 1-18)."""
     try:
         ZoneInfo(name)
     except Exception as e:  # noqa: BLE001  ZoneInfoNotFoundError·ValueError(빈 값, 경로 문자)
@@ -345,7 +355,7 @@ class Settings(_Model):
         # 게시 시간은 수집·생성 오프셋과 무관해 60분 규칙은 두지 않는다. 정렬과 길이 0 거절만
         if not v:
             return v
-        return check_windows(v, min_minutes=0 if _lenient(info) else 1)
+        return check_windows(v, min_minutes=0 if _lenient_windows(info) else 1)
 
     @field_validator("classifier", mode="before")
     @classmethod
@@ -364,7 +374,7 @@ class AppConfig(_Model):
     @classmethod
     def _active_hours(cls, v: Persona, info: ValidationInfo) -> Persona:
         # 동결 계약(domain.models.Persona)은 그대로 두고 설정 쪽에서 검사한다(C61)
-        floor = 0 if _lenient(info) else MIN_WINDOW_MINUTES
+        floor = 0 if _lenient_windows(info) else MIN_WINDOW_MINUTES
         return v.model_copy(update={"active_hours": check_windows(v.active_hours, floor)})
 
     @field_validator("brand", mode="before")

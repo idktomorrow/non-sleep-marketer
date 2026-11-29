@@ -307,3 +307,101 @@ def test_reply_marks_replying_before_sending_and_recovers_after_crash(ctx: JobCo
     adapter.reply = lambda comment, text: calls.append(comment.external_id) or "r1"
     run_reply(ctx)
     assert "c1" not in calls
+
+
+# ------------------------------------------------------------ C62: 보내기 전 단계 일시 오류 재시도
+
+
+class _FlakyClassifier(FakeClassifier):
+    """c1을 분류할 때마다 예외(남은 횟수만큼)."""
+
+    def __init__(self, base: FakeClassifier, exc: Exception, times: int = 99) -> None:
+        super().__init__(base.by_text, base.default, base.by_instruction)
+        self.exc, self.left = exc, times
+
+    def classify(self, text, labels, instruction):
+        if text == load_comment_cases()[0][0].text and self.left > 0:
+            self.left -= 1
+            raise self.exc
+        return super().classify(text, labels, instruction)
+
+
+def _only_c1(ctx: JobContext) -> None:
+    comment, _ = load_comment_cases()[0]
+    ctx.adapters["threads"].comments = {"p1": [comment]}
+    for p in ("instagram", "naver_blog"):
+        ctx.adapters[p].comments = {}
+
+
+def test_pre_send_transient_error_keeps_comment_new(ctx: JobContext) -> None:
+    from nsm.ports import AdapterError
+
+    _only_c1(ctx)
+    ctx.comment_classifier = _FlakyClassifier(ctx.comment_classifier, AdapterError("timeout"))
+    r = run_reply(ctx, manual=True)
+    s = ctx.repo.get_comment("threads:c1")
+    assert s.status == "new" and s.attempts == 1
+    assert r.counts["pre_send_retry"] == 1 and not r.errors
+    assert not any(t == "댓글 확인 필요" for t, *_ in ctx.notifier.calls)  # 알림 없음
+    fails = ctx.repo.db.execute("SELECT action FROM failures")
+    assert fails and "보내기 전 단계" in fails[-1][0]
+
+
+def test_pre_send_transient_error_escalates_on_third_failure(ctx: JobContext) -> None:
+    from nsm.ports import AdapterError
+
+    _only_c1(ctx)
+    ctx.comment_classifier = _FlakyClassifier(ctx.comment_classifier, AdapterError("timeout"))
+    run_reply(ctx, manual=True)
+    run_reply(ctx, manual=True)
+    assert ctx.repo.get_comment("threads:c1").attempts == 2
+    r = run_reply(ctx, manual=True)
+    s = ctx.repo.get_comment("threads:c1")
+    assert s.status == "escalated" and "2회 재시도 뒤" in s.reason and r.errors
+
+
+def test_pre_send_retry_then_success(ctx: JobContext) -> None:
+    from nsm.ports import AdapterError
+
+    _only_c1(ctx)
+    ctx.comment_classifier = _FlakyClassifier(
+        ctx.comment_classifier, AdapterError("timeout"), times=1
+    )
+    run_reply(ctx, manual=True)
+    run_reply(ctx, manual=True)
+    assert ctx.repo.get_comment("threads:c1").status == "auto_replied"
+
+
+def test_reply_text_generation_transient_and_bug(ctx: JobContext) -> None:
+    class Gen(FakeTextGenerator):
+        exc: Exception = TimeoutError("read timeout")
+
+        def generate_reply(self, comment, persona, post_context):
+            raise self.exc
+
+    _only_c1(ctx)
+    ctx.text_generator = Gen()
+    run_reply(ctx, manual=True)
+    s = ctx.repo.get_comment("threads:c1")
+    assert s.status == "new" and s.attempts == 1  # 일시 오류: 다음 회차에 다시
+    Gen.exc = KeyError("bug")
+    run_reply(ctx, manual=True)
+    s = ctx.repo.get_comment("threads:c1")
+    assert s.status == "escalated" and "재시도 뒤" not in s.reason  # 프로그램 오류: 바로 사람에게
+
+
+def test_send_stage_error_escalates_without_retry(ctx: JobContext) -> None:
+    from nsm.ports import AdapterError
+
+    class Failing(FakePlatformAdapter):
+        def reply(self, comment, text):
+            raise AdapterError("화면 바뀜")
+
+    _only_c1(ctx)
+    comment, _ = load_comment_cases()[0]
+    bad = Failing("threads", clock=ctx.clock)
+    bad.comments = {"p1": [comment]}
+    ctx.adapters["threads"] = bad
+    run_reply(ctx, manual=True)
+    s = ctx.repo.get_comment("threads:c1")
+    assert s.status == "escalated" and s.attempts == 0  # 보내기 단계: 다시 보내지 않음

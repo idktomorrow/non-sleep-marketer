@@ -352,3 +352,55 @@ def test_made_today_counts_earlier_runs(ctx: JobContext) -> None:
     r = run_generate(ctx)
     assert r.counts["created"] == 1 and r.counts["made_today"] == 2
     assert "오늘 모두 2개/상한 3, 쓸 자료가 없어 멈춤" in r.summary()
+
+
+def _more_material(ctx: JobContext, *tags: str) -> None:
+    """새 자료 묶음을 넣는다(태그마다 자료 4건 = 원고 2건 분량)."""
+    fresh = [
+        i.model_copy(
+            update={"id": f"{i.id}-{t}", "url": f"{i.url}?{t}", "url_hash": f"{i.url_hash}{t}"}
+        )
+        for t in tags
+        for i in load_source_items()
+    ]
+    ctx.sources = [FakeSource("naver", fresh)]
+    run_collect(ctx)
+
+
+def _discard(ctx: JobContext, n: int) -> None:
+    for c in ctx.repo.list_contents("pending_review")[:n]:
+        ctx.repo.transition_content(c.id, "discarded", reason="사람이 폐기")
+
+
+def test_discarded_draft_is_replaced_automatically(ctx: JobContext) -> None:
+    """C62: 아침 원고 2건 중 1건을 폐기하면 그날 자동 실행이 1건을 더 만든다."""
+    assert run_generate(ctx).counts["created"] == 2
+    _discard(ctx, 1)
+    _more_material(ctx, "b")
+    r = run_generate(ctx)
+    assert r.counts["regen_allowance"] == 1 and r.counts["target"] == 3
+    assert r.counts["created"] == 1, r.summary()
+    assert run_generate(ctx).skipped == "오늘 생성 목표 달성"
+
+
+def test_regeneration_is_capped_at_two_per_day(ctx: JobContext) -> None:
+    from nsm.engine.generate import REGEN_PER_DAY
+
+    _quotas(ctx, threads=3)
+    _more_material(ctx, "b", "c", "d")
+    assert run_generate(ctx).counts["created"] == 3
+    _discard(ctx, 3)
+    _more_material(ctx, "e", "f", "g")  # 자료는 넉넉히: 멈추는 까닭이 상한이어야 한다
+    r = run_generate(ctx)
+    assert REGEN_PER_DAY == 2
+    assert r.counts["regen_allowance"] == 2 and r.counts["created"] == 2, r.summary()
+    again = run_generate(ctx)
+    assert again.counts["created"] == 0 and again.skipped == "오늘 생성 목표 달성"
+
+
+def test_manual_run_ignores_regen_allowance(ctx: JobContext) -> None:
+    run_generate(ctx)
+    _discard(ctx, 2)
+    _more_material(ctx, "b")
+    r = run_generate(ctx, manual=True)
+    assert r.counts["created"] == 1 and "regen_allowance" not in r.counts

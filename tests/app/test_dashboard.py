@@ -369,3 +369,87 @@ def test_comments_reply_input_is_required_with_maxlength_c60() -> None:
     html = (HERE / "templates" / "comments.html").read_text(encoding="utf-8")
     line = next(ln for ln in html.splitlines() if 'name="text"' in ln and "답글" in ln)
     assert " required" in line and f'maxlength="{REPLY_MAX_CHARS}"' in line
+
+
+# ------------------------------------------------------------ C62
+
+
+def test_config_warning_banner_until_settings_saved(env) -> None:
+    from nsm.app.settings_form import form_values
+
+    env["state"].config_warnings = ["persona.active_hours: 활동 시간 창은 60분 이상이어야 합니다"]
+    html = env["client"].get("/").text
+    assert "config-warning" in html and "60분 이상" in html
+    r = _post(env, "/settings", **form_values(env["holder"]["cfg"]))
+    assert r.status_code == 303
+    assert env["state"].config_warnings == []
+    assert "config-warning" not in env["client"].get("/").text
+
+
+def test_config_warning_stays_when_settings_save_rejected(env) -> None:
+    from nsm.app.settings_form import form_values
+
+    env["state"].config_warnings = ["짧은 창"]
+    form = {**form_values(env["holder"]["cfg"]), "active_hours": "09:00-09:30"}
+    assert _post(env, "/settings", **form).status_code == 400
+    assert env["state"].config_warnings == ["짧은 창"]
+
+
+def test_run_now_twice_runs_once_while_first_is_running(env) -> None:
+    calls: list[str] = []
+    pending: Future = Future()  # 끝나지 않은 첫 실행
+
+    def run(name: str) -> Future:
+        calls.append(name)
+        return pending
+
+    env["state"].run_job_now = run
+    for _ in range(2):
+        assert _post(env, "/jobs/collect/run").status_code == 303
+    assert calls == ["collect"]
+    _post(env, "/jobs/publish/run")  # 다른 잡은 따로 돈다
+    assert calls == ["collect", "publish"]
+    pending.set_result(None)  # 첫 실행이 끝나면 다시 누를 수 있다
+    _post(env, "/jobs/collect/run")
+    assert calls == ["collect", "publish", "collect"]
+
+
+def test_discarding_todays_draft_schedules_auto_generate(env) -> None:
+    """C62: 자동 원고 만들기는 하루 한 번이라, 오늘 원고를 폐기하면 한 번 더 돌려 대체 원고를 만든다."""
+    calls: list[int] = []
+
+    def regen() -> Future:
+        calls.append(1)
+        return Future()  # 아직 도는 중
+
+    env["state"].regenerate = regen
+    assert _post(env, "/review/c1/discard").status_code == 303
+    assert calls == [1]
+    assert [r.detail for r in env["state"].manual_runs] == ["폐기 대체"]
+
+
+def test_discard_does_not_regenerate_for_old_draft_or_over_cap(env, clock) -> None:
+    from datetime import timedelta
+
+    from nsm.domain.models import Content
+
+    calls: list[int] = []
+    env["state"].regenerate = lambda: (calls.append(1), _run_now(lambda: None))[1]
+    old = env["repo"].get_content("c1")
+    for i, days in enumerate((1, 0, 0, 0)):  # 어제 원고 1건, 오늘 원고 3건
+        env["repo"].insert_content(
+            Content(
+                id=f"x{i}",
+                status="pending_review",
+                generated=old.generated,
+                relevance_confidence=0.9,
+                created_at=clock.now() - timedelta(days=days),
+            )
+        )
+    _post(env, "/review/x0/discard")  # 어제 원고: 오늘 목표와 무관
+    assert calls == []
+    for cid in ("c1", "x1"):
+        _post(env, f"/review/{cid}/discard")
+    assert calls == [1, 1]
+    _post(env, "/review/x2/discard")  # 오늘 폐기 3건째: 상한(2)을 다 씀
+    assert calls == [1, 1]
