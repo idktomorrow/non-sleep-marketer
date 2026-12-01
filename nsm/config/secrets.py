@@ -15,6 +15,9 @@ KEYS = (
     "gemini_api_key",
     "openai_api_key",
 )  # 화면·마법사 순서(필수 → 무료 → 선택)
+# 디스코드 웹훅 주소(C63, ADR 0083). 비밀값이라 keyring에만 둔다. KEYS에 넣지 않는다:
+# KEYS는 만료 확인·연결 확인(key_watch)·doctor가 "API 키"로 도는 목록이다. 환경 변수 대체도 없다
+WEBHOOK_SECRET = "discord_webhook_url"
 # 키 이름과 쓰임: 마법사(nsm init)와 설정 화면(C35)이 같이 쓴다
 KEY_NAMES = {"anthropic_api_key": "Claude", "gemini_api_key": "Gemini", "openai_api_key": "OpenAI"}
 KEY_USES = {
