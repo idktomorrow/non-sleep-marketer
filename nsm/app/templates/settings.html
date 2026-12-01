@@ -221,8 +221,8 @@
 <form id="notify-test-form" method="post" action="/notify/test"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
 {% if can_keys %}{# 디스코드 웹훅(C63): 설정 저장 폼 안에 중첩하지 않고, 위 칸·버튼이 form 속성으로 가리킨다 #}
 <form id="webhook-save-form" method="post" action="/settings/webhook" autocomplete="off" hx-post="/settings/webhook" hx-target="#discord-panel" hx-swap="outerHTML"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
-<form id="webhook-delete-form" method="post" action="/settings/webhook/delete" hx-post="/settings/webhook/delete" hx-target="#discord-panel" hx-swap="outerHTML" hx-confirm="디스코드 웹훅 주소를 지울까요?"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
-<form id="webhook-test-form" method="post" action="/settings/webhook/test" hx-post="/settings/webhook/test" hx-target="#discord-panel" hx-swap="outerHTML"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+<form id="webhook-delete-form" method="post" action="/settings/webhook/delete" hx-post="/settings/webhook/delete" hx-target="#discord-panel" hx-swap="outerHTML" hx-include="#discord-panel input[type=checkbox], #discord-panel input[name=webhook_section]" hx-confirm="디스코드 웹훅 주소를 지울까요?" onsubmit="return window.htmx ? true : confirm('디스코드 웹훅 주소를 지울까요?')"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+<form id="webhook-test-form" method="post" action="/settings/webhook/test" hx-post="/settings/webhook/test" hx-target="#discord-panel" hx-swap="outerHTML" hx-include="#discord-panel input[type=checkbox], #discord-panel input[name=webhook_section]"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
 {% endif %}
 
 <h2 id="fixed">여기서 바꾸지 않는 것</h2>
@@ -270,7 +270,11 @@ document.querySelectorAll('input[type=color][data-for]').forEach(function (picke
   // 다른 폼(form 속성: 디스코드 절 등)에 속한 칸은 메인 설정의 바뀜이 아니다(C64). input은 DOM을 따라 올라오므로 주인 폼을 본다
   f.addEventListener('input', function (e) { if (e.target.form !== f) return; dirty = true; });
   f.addEventListener('submit', function () { dirty = false; });
-  window.addEventListener('beforeunload', function (e) { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+  // 디스코드 절(webhook-save-form)은 따로 센다: 메인 "저장"으로는 저장되지 않으니, 안 저장하고 떠나면 역시 알린다(C64 리뷰)
+  var discordDirty = false;
+  f.addEventListener('input', function (e) { if (e.target.form && e.target.form.id === 'webhook-save-form') discordDirty = true; });
+  document.addEventListener('submit', function (e) { if (e.target.id === 'webhook-save-form') discordDirty = false; });
+  window.addEventListener('beforeunload', function (e) { if (dirty || discordDirty) { e.preventDefault(); e.returnValue = ''; } });
 })();
 </script>
 <script src="{{ asset('settings.js') }}" defer></script>
