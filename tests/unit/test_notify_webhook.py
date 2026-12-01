@@ -101,17 +101,21 @@ def test_info_only_when_send_info() -> None:
     assert len(post.calls) == 3
 
 
-def test_same_title_within_interval_sent_once() -> None:
+def test_same_alert_within_interval_sent_once() -> None:
     post = FakePost()
     n = _notifier(post)
     n.notify("게시 실패", "a", "error")
-    n.notify("게시 실패", "b", "error")
+    n.notify("게시 실패", "a", "error")
     n.notify("로그인 필요", "c", "warn")
     assert len(post.calls) == 2
+    # 제목만 같은 다른 알림(설정 경고 두 건 등)은 보낸다(C63 리뷰)
+    n.notify("로그인 필요", "d", "warn")
+    assert len(post.calls) == 3
+    post.calls.clear()
     n0 = _notifier(post, min_interval_s=0)
     n0.notify("게시 실패", "a", "error")
     n0.notify("게시 실패", "a", "error")
-    assert len(post.calls) == 4
+    assert len(post.calls) == 2
 
 
 def test_payload_shape_and_limits() -> None:
@@ -178,3 +182,46 @@ def test_fanout_calls_next_after_failure(caplog) -> None:
     FanoutNotifier(Boom(), Ok()).notify("t", "b", "warn")
     assert got == ["t"]
     assert "알림 실패" in caplog.text
+
+
+def test_failed_send_frees_the_slot() -> None:
+    """못 보낸 알림은 묶음 자리를 돌려줘 다음 같은 알림이 버려지지 않는다(C63 리뷰)."""
+    post = FakePost(status=429)
+    n = _notifier(post)
+    n.notify("게시 실패", "a", "error")
+    post.status = 204
+    n.notify("게시 실패", "a", "error")
+    n.notify("게시 실패", "a", "error")
+    assert len(post.calls) == 2
+
+
+def test_stored_non_discord_url_logs_without_url(caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="nsm.notify")
+    post = FakePost()
+    _notifier(post, url="https://evil.example.com/api/webhooks/1/secret-token-xyz").notify(
+        "t", "b", "error"
+    )
+    assert post.calls == []
+    assert "디스코드 웹훅 형식이 아님" in caplog.text and "secret-token-xyz" not in caplog.text
+
+
+def test_notify_does_not_read_url_on_caller_thread() -> None:
+    reads: list[int] = []
+    post = FakePost()
+    n = WebhookNotifier(
+        url=lambda: (reads.append(1), FAKE)[1],
+        enabled=lambda: True,
+        send_info=lambda: False,
+        post=post,
+        background=False,
+    )
+    n.notify("게시 실패", "x", "error")
+    assert reads == [1] and len(post.calls) == 1
+
+
+def test_send_test_ignores_switches() -> None:
+    from nsm.adapters.notify.webhook import send_test
+
+    post = FakePost()
+    assert send_test(lambda: FAKE, post=post) is True
+    assert "논슬립 마케터 알림 테스트" in post.calls[0][1]["json"]["content"]

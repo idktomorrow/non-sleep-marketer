@@ -108,28 +108,39 @@ class WebhookNotifier:
 
     def notify(self, title: str, body: str, level: str) -> None:
         try:
-            if not self.enabled() or not self.url():
+            if not self.enabled():
                 return
             if level == "info" and not self.send_info():
                 return
-        except Exception as e:  # noqa: BLE001  설정·keyring 오류가 잡을 멈추면 안 된다
+        except Exception as e:  # noqa: BLE001  설정 오류가 잡을 멈추면 안 된다
             log.warning("디스코드 알림 건너뜀(%s)", type(e).__name__)
             return
+        # 제목과 내용이 같은 알림만 묶는다(C63 리뷰): "설정 경고" 두 건처럼 제목만 같은 다른 알림은 보낸다
+        key = (title, body)
         now = time.monotonic()
         with self._lock:
-            if now - self._last.get(title, -1e9) < self.min_interval_s:
+            if now - self._last.get(key, -1e9) < self.min_interval_s:
                 return
-            self._last[title] = now
+            self._last[key] = now
+        # 주소(keyring)는 보내는 스레드에서 한 번만 읽는다: 작업 스레드를 붙잡지 않게
         if self.background:
-            threading.Thread(target=self.send_now, args=(title, body, level), daemon=True).start()
+            threading.Thread(target=self._deliver, args=(key, level), daemon=True).start()
         else:
-            self.send_now(title, body, level)
+            self._deliver(key, level)
+
+    def _deliver(self, key: tuple[str, str], level: str) -> None:
+        if not self.send_now(key[0], key[1], level):
+            with self._lock:  # 못 보냈으면 자리를 돌려준다: 다음 같은 알림이 묶여 버려지지 않게
+                self._last.pop(key, None)
 
     def send_now(self, title: str, body: str, level: str) -> bool:
         """지금 바로 보낸다. 성공(200·204)이면 True. 실패는 경고 한 줄(주소는 안 찍음)."""
         try:
             url = self.url()
-            if not url or not is_discord_webhook(url):
+            if not url:
+                return False  # 주소를 안 넣었음: 설정하지 않은 것이라 로그도 없다
+            if not is_discord_webhook(url):
+                log.warning("디스코드 알림 건너뜀(저장된 주소가 디스코드 웹훅 형식이 아님)")
                 return False
             r = self.post(url, json=payload(title, body, level), timeout=TIMEOUT_S)
         except Exception as e:  # noqa: BLE001  예외 문자열에 주소가 들어가므로 종류만 남긴다
@@ -140,3 +151,10 @@ class WebhookNotifier:
             return True
         log.warning("디스코드 알림 실패(코드 %s)", status)
         return False
+
+
+def send_test(url: Callable[[], str | None], post: Callable[..., Any] | None = None) -> bool:
+    """설정 화면 "디스코드로 테스트 보내기": 켜기·정보 여부와 상관없이 지금 바로 보낸다."""
+    return WebhookNotifier(
+        url=url, enabled=lambda: True, send_info=lambda: True, post=post, background=False
+    ).send_now(*WEBHOOK_TEST_MESSAGE)

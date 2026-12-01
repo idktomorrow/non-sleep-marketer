@@ -358,7 +358,8 @@ def run_job_once(job: str, arg: str | None = None) -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    install_log_filter()  # httpx 요청 줄 중 웹훅 주소가 든 것만 막는다(C63)
+    # 이 프로세스는 디스코드로 보내지 않지만(알림은 로그만), 웹훅 주소가 든 httpx 줄이 생기면 막는다(C63)
+    install_log_filter()
     cfg, warnings = load_config_tolerant()  # 짧은 창은 경고만(C62)
     for w in warnings:
         log.warning("설정 경고: %s", w)
@@ -404,7 +405,7 @@ def run_forever() -> None:
     import uvicorn
 
     from nsm.adapters.notify.fanout import FanoutNotifier
-    from nsm.adapters.notify.webhook import WEBHOOK_TEST_MESSAGE, WebhookNotifier
+    from nsm.adapters.notify.webhook import WebhookNotifier, send_test
     from nsm.adapters.notify.windows import DesktopNotifier
     from nsm.app.folder_picker import cancel_picker
     from nsm.app.server import AppState, create_app
@@ -507,12 +508,7 @@ def run_forever() -> None:
             config_warnings=list(config_warnings),  # "오늘" 화면 배너(C62)
             regenerate=lambda: scheduler.run_auto("generate", prefix="폐기 대체 · "),
             # 설정 화면 "디스코드로 테스트 보내기"(C63): 켜기·정보 여부와 상관없이 지금 바로 보낸다
-            webhook_test=lambda: WebhookNotifier(
-                url=lambda: secrets.get(WEBHOOK_SECRET),
-                enabled=lambda: True,
-                send_info=lambda: True,
-                background=False,
-            ).send_now(*WEBHOOK_TEST_MESSAGE),
+            webhook_test=lambda: send_test(lambda: secrets.get(WEBHOOK_SECRET)),
         )
 
         def on_secrets_changed() -> None:

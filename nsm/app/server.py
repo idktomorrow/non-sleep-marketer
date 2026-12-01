@@ -29,7 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from nsm import app_version
-from nsm.adapters.notify.webhook import WEBHOOK_TEST_MESSAGE, WebhookNotifier, is_discord_webhook
+from nsm.adapters.notify.webhook import is_discord_webhook, send_test
 from nsm.adapters.sources.image_reader import is_image
 from nsm.app.ask import install_ask_routes
 from nsm.app.card_editor import (
@@ -869,12 +869,21 @@ def create_app(state: AppState) -> FastAPI:
         url = value.strip()
         if not is_discord_webhook(url):  # 주소는 오류 문구에도 싣지 않는다
             raise HTTPException(400, "디스코드 웹훅 주소가 아닙니다")
-        store.set(WEBHOOK_SECRET, url)
+        try:
+            store.set(WEBHOOK_SECRET, url)
+        except Exception as e:  # noqa: BLE001  keyring 백엔드 오류: 500 대신 화면 안내(C63 리뷰)
+            log.warning("웹훅 주소 저장 실패(%s)", type(e).__name__)
+            return back("/settings?webhook=save_error#alerts")
         return back("/settings?webhook=saved#alerts")
 
     @app.post("/settings/webhook/delete", dependencies=[Depends(check_csrf)])
     def webhook_delete() -> RedirectResponse:
-        _secrets().delete(WEBHOOK_SECRET)
+        store = _secrets()
+        store.delete(
+            WEBHOOK_SECRET
+        )  # keyring delete는 실패를 삼키므로 결과는 다시 읽어 본다(C63 리뷰)
+        if store.get(WEBHOOK_SECRET):
+            return back("/settings?webhook=delete_error#alerts")
         return back("/settings?webhook=deleted#alerts")
 
     @app.post("/settings/webhook/test", dependencies=[Depends(check_csrf)])
@@ -883,14 +892,7 @@ def create_app(state: AppState) -> FastAPI:
         store = _secrets()
         if not store.get(WEBHOOK_SECRET):
             return back("/settings?webhook=missing#alerts")
-        send = state.webhook_test or (
-            lambda: WebhookNotifier(
-                url=lambda: store.get(WEBHOOK_SECRET),
-                enabled=lambda: True,
-                send_info=lambda: True,
-                background=False,
-            ).send_now(*WEBHOOK_TEST_MESSAGE)
-        )
+        send = state.webhook_test or (lambda: send_test(lambda: store.get(WEBHOOK_SECRET)))
         return back(f"/settings?webhook={'ok' if send() else 'fail'}#alerts")
 
     # ------------------------------------------------------------------ 검토 대기열

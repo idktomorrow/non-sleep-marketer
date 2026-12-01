@@ -11,6 +11,8 @@
 {% elif webhook_msg == 'deleted' %}<div class="notice info">웹훅 주소를 지웠습니다.</div>
 {% elif webhook_msg == 'ok' %}<div class="notice info">디스코드로 보냈습니다.</div>
 {% elif webhook_msg == 'fail' %}<div class="notice bad">보내지 못했습니다. 주소가 맞는지, 웹훅이 삭제되지 않았는지 확인하세요(로그 '디스코드 알림 실패').</div>
+{% elif webhook_msg == 'save_error' %}<div class="notice bad">웹훅 주소를 저장하지 못했습니다. Windows 자격 증명 관리자를 쓸 수 있는지 확인하세요(로그 '웹훅 주소 저장 실패').</div>
+{% elif webhook_msg == 'delete_error' %}<div class="notice bad">웹훅 주소를 지우지 못했습니다. 알림이 계속 갈 수 있습니다. Windows 자격 증명 관리자에서 non-sleep-marketer의 discord_webhook_url을 직접 지우세요.</div>
 {% elif webhook_msg == 'missing' %}<div class="notice warn">등록된 웹훅 주소가 없습니다. 먼저 주소를 저장하세요.</div>{% endif %}
 {% if error %}<div class="notice bad">저장하지 못했습니다. {{ error }}</div>{% endif %}
 <nav class="jump small" aria-label="설정 절 바로가기">{% for id, label, show in [('presets', '프리셋', can_presets), ('persona', '페르소나', true), ('brand', '브랜드', true), ('ops', '운영', true), ('backup', '백업', not simple), ('alerts', '알림', true), ('brand-images', '그림', can_brand_images), ('api-keys', 'API 키', can_keys), ('doc-index', '문서 색인', true)] if show %}<a href="#{{ id }}">{{ label }}</a>{% endfor %}</nav>

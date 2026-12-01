@@ -599,3 +599,35 @@ def test_webhook_test_default_sender_uses_stored_url(hook_env, monkeypatch) -> N
 def test_webhook_routes_need_csrf(hook_env) -> None:
     r = hook_env["client"].post("/settings/webhook", data={"csrf": "x", "value": FAKE_HOOK})
     assert r.status_code == 403
+
+
+def test_webhook_save_backend_error_shows_notice(hook_env) -> None:
+    class Broken:
+        def get(self, key):
+            return None
+
+        def set(self, key, value):
+            raise RuntimeError(value)
+
+        def delete(self, key):
+            pass
+
+        def is_env(self, key):
+            return False
+
+    hook_env["state"].secrets = Broken()
+    r = _post(hook_env, "/settings/webhook", value=FAKE_HOOK)
+    assert r.headers["location"] == "/settings?webhook=save_error#alerts"
+    assert "저장하지 못했습니다" in hook_env["client"].get("/settings?webhook=save_error").text
+
+
+def test_webhook_delete_failure_is_reported(hook_env) -> None:
+    from nsm.config.secrets import WEBHOOK_SECRET, MemorySecretStore
+
+    class Stuck(MemorySecretStore):
+        def delete(self, key):  # keyring처럼 실패를 삼킨다
+            pass
+
+    hook_env["state"].secrets = Stuck({WEBHOOK_SECRET: FAKE_HOOK})
+    r = _post(hook_env, "/settings/webhook/delete")
+    assert r.headers["location"] == "/settings?webhook=delete_error#alerts"
