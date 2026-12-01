@@ -10,6 +10,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 
+from nsm.adapters.notify.webhook import install_log_filter
 from nsm.config import paths
 from nsm.config.presets import PresetStore, workspace_db_path
 from nsm.config.schema import AppConfig
@@ -357,6 +358,7 @@ def run_job_once(job: str, arg: str | None = None) -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
+    install_log_filter()  # httpx 요청 줄 중 웹훅 주소가 든 것만 막는다(C63)
     cfg, warnings = load_config_tolerant()  # 짧은 창은 경고만(C62)
     for w in warnings:
         log.warning("설정 경고: %s", w)
@@ -390,6 +392,9 @@ def _setup_logging() -> None:
         )
     )
     logging.basicConfig(level=logging.INFO, format=fmt, handlers=handlers, force=True)
+    # httpx는 INFO로 "HTTP Request: POST <전체 주소>"를 찍는다. 다른 호출 줄은 진단에 쓰니 두고,
+    # 주소가 곧 비밀값인 디스코드 웹훅 줄만 막는다(C63, ADR 0083)
+    install_log_filter()
 
 
 def run_forever() -> None:
@@ -398,9 +403,12 @@ def run_forever() -> None:
 
     import uvicorn
 
+    from nsm.adapters.notify.fanout import FanoutNotifier
+    from nsm.adapters.notify.webhook import WEBHOOK_TEST_MESSAGE, WebhookNotifier
     from nsm.adapters.notify.windows import DesktopNotifier
     from nsm.app.folder_picker import cancel_picker
     from nsm.app.server import AppState, create_app
+    from nsm.config.secrets import WEBHOOK_SECRET
     from nsm.config.store import live_config, merge_save
     from nsm.engine.publish import recover_interrupted
     from nsm.engine.reply import recover_interrupted_replies
@@ -430,7 +438,13 @@ def run_forever() -> None:
         # 모든 알림을 대시보드 알림함(종 모양)에도 남긴다(데스크톱 알림을 꺼도 남음, N2)
         from nsm.adapters.notify.recording import RecordingNotifier
 
-        ctx.notifier = RecordingNotifier(ctx.repo, notifier)
+        # 데스크톱 알림과 디스코드 웹훅(C63)에 같이 보낸다. 알림함 기록이 먼저인 순서는 그대로
+        webhook = WebhookNotifier(
+            url=lambda: secrets.get(WEBHOOK_SECRET),
+            enabled=lambda: ctx.config.settings.webhook_notifications,
+            send_info=lambda: ctx.config.settings.webhook_info,
+        )
+        ctx.notifier = RecordingNotifier(ctx.repo, FanoutNotifier(notifier, webhook))
         for w in config_warnings:  # 자동 시작이면 창이 안 보이므로 알림으로도 한 번(C62)
             ctx.notifier.notify("설정 경고", f"설정 경고: {w}", "warn")
         recover_interrupted(ctx)
@@ -492,6 +506,13 @@ def run_forever() -> None:
             get_rag=lambda: (ctx.embedder, ctx.answerer),  # 문서 질문(R3): 키를 바꾸면 새 것
             config_warnings=list(config_warnings),  # "오늘" 화면 배너(C62)
             regenerate=lambda: scheduler.run_auto("generate", prefix="폐기 대체 · "),
+            # 설정 화면 "디스코드로 테스트 보내기"(C63): 켜기·정보 여부와 상관없이 지금 바로 보낸다
+            webhook_test=lambda: WebhookNotifier(
+                url=lambda: secrets.get(WEBHOOK_SECRET),
+                enabled=lambda: True,
+                send_info=lambda: True,
+                background=False,
+            ).send_now(*WEBHOOK_TEST_MESSAGE),
         )
 
         def on_secrets_changed() -> None:

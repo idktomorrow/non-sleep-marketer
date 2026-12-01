@@ -29,6 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from nsm import app_version
+from nsm.adapters.notify.webhook import WEBHOOK_TEST_MESSAGE, WebhookNotifier, is_discord_webhook
 from nsm.adapters.sources.image_reader import is_image
 from nsm.app.ask import install_ask_routes
 from nsm.app.card_editor import (
@@ -72,6 +73,8 @@ from nsm.app.settings_form import (
     CATCH_UP_MARK,
     CHARACTER_NAMES,
     PERIODS,
+    WEBHOOK_FIELDS,
+    WEBHOOK_MARK,
     SettingsError,
     apply_settings_form,
     form_values,
@@ -79,7 +82,7 @@ from nsm.app.settings_form import (
 from nsm.config.presets import DEFAULT_PRESET, PresetError, PresetStore, check_name
 from nsm.config.presets import same as preset_same
 from nsm.config.schema import AppConfig
-from nsm.config.secrets import SecretStore
+from nsm.config.secrets import WEBHOOK_SECRET, SecretStore
 from nsm.config.store import strict_problems
 from nsm.domain.models import GeneratedContent, Platform
 from nsm.domain.policy import find_banned, local, local_day_bounds
@@ -179,6 +182,8 @@ class AppState:
     # 오늘 원고를 폐기하면 자동 원고 만들기를 한 번 더(C62). 자동 실행은 하루 한 번이라 폐기만큼 올린 목표를
     # 그날 쓸 실행이 없다. 없으면(테스트·CLI) 다음 자동 실행에 맡긴다
     regenerate: Callable[[], Future] | None = None
+    # 설정 화면 "디스코드로 테스트 보내기"(C63). 성공이면 True. 없으면 state.secrets의 주소로 바로 보낸다
+    webhook_test: Callable[[], bool] | None = None
 
 
 _ASSET_CACHE: dict[str, tuple[tuple[float, int], str]] = {}
@@ -480,6 +485,9 @@ def create_app(state: AppState) -> FastAPI:
             "key_view": key_watch.key_view(state.repo, state.clock.now(), tz()),
             "doc_index": doc_index_line(),
             "can_keys": state.secrets is not None,
+            # 디스코드 웹훅(C63): 주소는 다시 보여 주지 않고 등록 여부만
+            "webhook_present": bool(state.secrets and state.secrets.get(WEBHOOK_SECRET)),
+            "webhook_msg": q.get("webhook"),
             "key_msg": q.get("key_msg"),
             "key_error": q.get("key_error"),
             "key_check": {
@@ -669,6 +677,10 @@ def create_app(state: AppState) -> FastAPI:
                         if CATCH_UP_MARK in form
                         else {}
                     ),
+                    # 디스코드 체크 칸도 끈 것은 폼에 없다(C63)
+                    **(
+                        {k: form.get(k, "") for k in WEBHOOK_FIELDS} if WEBHOOK_MARK in form else {}
+                    ),
                 },
                 error=str(e),
                 saved=False,
@@ -843,6 +855,43 @@ def create_app(state: AppState) -> FastAPI:
                 "info",
             )
         return back("/settings?notified=1")
+
+    # ------------------------------------------------------------------ 디스코드 웹훅(C63, ADR 0083)
+
+    def _secrets() -> SecretStore:
+        if state.secrets is None:
+            raise HTTPException(404, "이 화면에서는 비밀값을 다루지 않습니다")
+        return state.secrets
+
+    @app.post("/settings/webhook", dependencies=[Depends(check_csrf)])
+    def webhook_save(value: str = Form("")) -> RedirectResponse:
+        store = _secrets()
+        url = value.strip()
+        if not is_discord_webhook(url):  # 주소는 오류 문구에도 싣지 않는다
+            raise HTTPException(400, "디스코드 웹훅 주소가 아닙니다")
+        store.set(WEBHOOK_SECRET, url)
+        return back("/settings?webhook=saved#alerts")
+
+    @app.post("/settings/webhook/delete", dependencies=[Depends(check_csrf)])
+    def webhook_delete() -> RedirectResponse:
+        _secrets().delete(WEBHOOK_SECRET)
+        return back("/settings?webhook=deleted#alerts")
+
+    @app.post("/settings/webhook/test", dependencies=[Depends(check_csrf)])
+    def webhook_test() -> RedirectResponse:
+        # 동기 def: 스레드풀에서 돌아 전송(최대 10초)이 이벤트 루프를 막지 않는다
+        store = _secrets()
+        if not store.get(WEBHOOK_SECRET):
+            return back("/settings?webhook=missing#alerts")
+        send = state.webhook_test or (
+            lambda: WebhookNotifier(
+                url=lambda: store.get(WEBHOOK_SECRET),
+                enabled=lambda: True,
+                send_info=lambda: True,
+                background=False,
+            ).send_now(*WEBHOOK_TEST_MESSAGE)
+        )
+        return back(f"/settings?webhook={'ok' if send() else 'fail'}#alerts")
 
     # ------------------------------------------------------------------ 검토 대기열
 

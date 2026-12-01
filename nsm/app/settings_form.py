@@ -24,6 +24,9 @@ TH_INTERVAL = "threads_comment_interval_minutes"
 LOOKBACK = "comment_lookback_days"
 BACKUP_COPY = "backup_copy_dir"  # 백업 복사 폴더(C49). 비우면 끔
 CATCH_UP_MARK = "catch_up_form"  # 따라잡기 체크 칸이 있는 폼(C40). 없으면(옛 폼) 지금 값을 지킨다
+# 디스코드 체크 칸이 있는 폼(C63). 키 칸이 없는 화면(can_keys=False)·옛 폼은 지금 값을 지킨다
+WEBHOOK_MARK = "webhook_section"
+WEBHOOK_FIELDS = ("webhook_notifications", "webhook_info")
 
 
 class SettingsError(ValueError):
@@ -159,6 +162,11 @@ def apply_settings_form(cfg: AppConfig, form: dict[str, Any]) -> AppConfig:
         daily_cost_cap_usd=_number(form, "daily_cost_cap_usd", "하루 비용 상한", 0.1, COST_CAP_MAX),
         min_hours_between_posts=_number(form, "min_hours_between_posts", "게시 간격", 0, 24),
         desktop_notifications=form.get("desktop_notifications") == "on",
+        **(
+            {k: form.get(k) == "on" for k in WEBHOOK_FIELDS}
+            if WEBHOOK_MARK in form
+            else {k: getattr(cfg.settings, k) for k in WEBHOOK_FIELDS}
+        ),
         collect={
             **cfg.settings.collect.model_dump(),
             "recent_period": _period(form),
@@ -241,6 +249,7 @@ def form_values(cfg: AppConfig) -> dict[str, str]:
         TH_INTERVAL: str(s.threads_comment_interval_minutes),
         LOOKBACK: str(s.comment_lookback_days),
         "desktop_notifications": "on" if s.desktop_notifications else "",
+        **{k: "on" if getattr(s, k) else "" for k in WEBHOOK_FIELDS},
         "recent_period": s.collect.recent_period,
         "exclude_words": "\n".join(s.collect.exclude_words),
         BACKUP_COPY: s.backup_copy_dir,

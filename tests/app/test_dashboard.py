@@ -484,3 +484,118 @@ def test_config_warning_stays_when_merged_config_still_breaks_rule(env) -> None:
     env["state"].config_warnings = ["짧은 창"]
     assert _post(env, "/settings", **form_values(cfg)).status_code == 303
     assert len(env["state"].config_warnings) == 1 and "60분" in env["state"].config_warnings[0]
+
+
+# ------------------------------------------------------------------ 디스코드 웹훅(C63)
+
+FAKE_HOOK = "https://discord.com/api/webhooks/123/secret-token-xyz"
+
+
+@pytest.fixture
+def hook_env(env):
+    from nsm.config.secrets import MemorySecretStore
+
+    env["state"].secrets = MemorySecretStore()
+    return env
+
+
+def test_webhook_save_rejects_non_discord(hook_env) -> None:
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    for bad in ("https://evil.example.com/api/webhooks/1/t", "http://discord.com/api/webhooks/1/t"):
+        r = _post(hook_env, "/settings/webhook", value=bad)
+        assert r.status_code == 400
+        assert "evil.example" not in r.text
+    assert hook_env["state"].secrets.get(WEBHOOK_SECRET) is None
+
+
+def test_webhook_save_shows_registered_but_never_url(hook_env) -> None:
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    html = hook_env["client"].get("/settings").text
+    assert 'id="discord"' in html and "디스코드로 테스트 보내기" in html
+    r = _post(hook_env, "/settings/webhook", value=f"  {FAKE_HOOK} ")
+    assert r.status_code == 303 and r.headers["location"] == "/settings?webhook=saved#alerts"
+    assert hook_env["state"].secrets.get(WEBHOOK_SECRET) == FAKE_HOOK
+    html = hook_env["client"].get("/settings?webhook=saved").text
+    assert "등록됨" in html and "웹훅 주소를 저장했습니다" in html
+    assert "secret-token-xyz" not in html and "/api/webhooks/" not in html
+    # 설정 저장 폼 안에 다른 form이 중첩되지 않는다
+    form_html = html.split('id="settings-form"', 1)[1].split("</form>", 1)[0]
+    assert "<form" not in form_html
+
+
+def test_webhook_delete(hook_env) -> None:
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    _post(hook_env, "/settings/webhook", value=FAKE_HOOK)
+    r = _post(hook_env, "/settings/webhook/delete")
+    assert r.headers["location"] == "/settings?webhook=deleted#alerts"
+    assert hook_env["state"].secrets.get(WEBHOOK_SECRET) is None
+    html = hook_env["client"].get("/settings?webhook=deleted").text
+    assert "웹훅 주소를 지웠습니다" in html
+    assert 'form="webhook-delete-form"' not in html
+
+
+def test_webhook_checkboxes_saved_only_with_section_mark(hook_env) -> None:
+    from nsm.app.settings_form import form_values
+
+    cfg = hook_env["holder"]["cfg"]
+    form = {**form_values(cfg), "webhook_section": "1", "webhook_notifications": "on"}
+    assert _post(hook_env, "/settings", **form).status_code == 303
+    s = hook_env["holder"]["cfg"].settings
+    assert s.webhook_notifications is True and s.webhook_info is False
+    # 표식 없는 옛 폼은 켜 둔 값을 지킨다
+    form = {
+        k: v
+        for k, v in form_values(hook_env["holder"]["cfg"]).items()
+        if not k.startswith("webhook")
+    }
+    assert _post(hook_env, "/settings", **form).status_code == 303
+    assert hook_env["holder"]["cfg"].settings.webhook_notifications is True
+
+
+def test_webhook_section_hidden_without_secrets(env) -> None:
+    html = env["client"].get("/settings").text
+    assert 'id="discord"' not in html and "webhook-save-form" not in html
+
+
+def test_webhook_test_results(hook_env) -> None:
+    r = _post(hook_env, "/settings/webhook/test")
+    assert r.headers["location"] == "/settings?webhook=missing#alerts"
+    _post(hook_env, "/settings/webhook", value=FAKE_HOOK)
+    hook_env["state"].webhook_test = lambda: True
+    assert (
+        _post(hook_env, "/settings/webhook/test").headers["location"]
+        == "/settings?webhook=ok#alerts"
+    )
+    hook_env["state"].webhook_test = lambda: False
+    r = _post(hook_env, "/settings/webhook/test")
+    assert r.headers["location"] == "/settings?webhook=fail#alerts"
+    assert "보내지 못했습니다" in hook_env["client"].get("/settings?webhook=fail").text
+
+
+def test_webhook_test_default_sender_uses_stored_url(hook_env, monkeypatch) -> None:
+    """webhook_test가 없으면 저장된 주소로 바로 보낸다(켜기·정보 여부와 무관)."""
+    from nsm.adapters.notify import webhook
+
+    sent: list[tuple[str, dict]] = []
+
+    class R:
+        status_code = 204
+
+    monkeypatch.setattr(
+        webhook, "_default_post", lambda url, **kw: (sent.append((url, kw)), R())[1]
+    )
+    _post(hook_env, "/settings/webhook", value=FAKE_HOOK)
+    assert (
+        _post(hook_env, "/settings/webhook/test").headers["location"]
+        == "/settings?webhook=ok#alerts"
+    )
+    assert sent[0][0] == FAKE_HOOK
+    assert "논슬립 마케터 알림 테스트" in sent[0][1]["json"]["content"]
+
+
+def test_webhook_routes_need_csrf(hook_env) -> None:
+    r = hook_env["client"].post("/settings/webhook", data={"csrf": "x", "value": FAKE_HOOK})
+    assert r.status_code == 403

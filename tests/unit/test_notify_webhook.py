@@ -1,0 +1,180 @@
+"""디스코드 웹훅 알림(C63, ADR 0083). 전부 가짜 post와 background=False. 진짜 주소는 쓰지 않는다."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from nsm.adapters.notify.fanout import FanoutNotifier
+from nsm.adapters.notify.webhook import (
+    WebhookLogFilter,
+    WebhookNotifier,
+    install_log_filter,
+    is_discord_webhook,
+)
+
+FAKE = "https://discord.com/api/webhooks/123/secret-token-xyz"
+
+
+class FakeResp:
+    def __init__(self, status: int) -> None:
+        self.status_code = status
+
+
+class FakePost:
+    def __init__(self, status: int = 204, exc: Exception | None = None) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.status = status
+        self.exc = exc
+
+    def __call__(self, url: str, **kw):
+        self.calls.append((url, kw))
+        if self.exc:
+            raise self.exc
+        return FakeResp(self.status)
+
+
+def _notifier(post: FakePost, url: str | None = FAKE, enabled=True, info=False, **kw):
+    return WebhookNotifier(
+        url=lambda: url,
+        enabled=lambda: enabled,
+        send_info=lambda: info,
+        post=post,
+        background=False,
+        **kw,
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        FAKE,
+        "https://discordapp.com/api/webhooks/1/abc",
+        "https://ptb.discord.com/api/webhooks/1/abc",
+        "https://canary.discord.com/api/webhooks/1/abc",
+    ],
+)
+def test_valid_webhook_urls(url: str) -> None:
+    assert is_discord_webhook(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "http://discord.com/api/webhooks/123/secret-token-xyz",
+        "https://evil.example.com/api/webhooks/123/secret-token-xyz",
+        "https://discord.com.evil.example/api/webhooks/123/tok",
+        "https://user@discord.com/api/webhooks/123/tok",
+        "https://user:pw@discord.com/api/webhooks/123/tok",
+        "https://discord.com:8443/api/webhooks/123/tok",
+        "https://discord.com/api/channels/123/tok",
+        "https://discord.com/api/webhooks/123/",
+        "https://discord.com/api/webhooks/123",
+        "https://discord.com/api/webhooks//tok",
+        "https://discord.com/api/webhooks/123/tok/extra",
+        "https://discord.com:abc/api/webhooks/1/t",
+        "not a url",
+    ],
+)
+def test_invalid_webhook_urls(url: str) -> None:
+    assert not is_discord_webhook(url)
+
+
+def test_disabled_or_missing_url_sends_nothing() -> None:
+    post = FakePost()
+    _notifier(post, enabled=False).notify("게시 실패", "x", "error")
+    _notifier(post, url=None).notify("게시 실패", "x", "error")
+    _notifier(post, url="").notify("게시 실패", "x", "error")
+    assert post.calls == []
+
+
+def test_info_only_when_send_info() -> None:
+    post = FakePost()
+    _notifier(post).notify("검토 대기 콘텐츠", "x", "info")
+    assert post.calls == []
+    _notifier(post).notify("비용 상한", "x", "warn")
+    _notifier(post).notify("게시 실패", "x", "error")
+    assert len(post.calls) == 2
+    _notifier(post, info=True).notify("검토 대기 콘텐츠", "x", "info")
+    assert len(post.calls) == 3
+
+
+def test_same_title_within_interval_sent_once() -> None:
+    post = FakePost()
+    n = _notifier(post)
+    n.notify("게시 실패", "a", "error")
+    n.notify("게시 실패", "b", "error")
+    n.notify("로그인 필요", "c", "warn")
+    assert len(post.calls) == 2
+    n0 = _notifier(post, min_interval_s=0)
+    n0.notify("게시 실패", "a", "error")
+    n0.notify("게시 실패", "a", "error")
+    assert len(post.calls) == 4
+
+
+def test_payload_shape_and_limits() -> None:
+    post = FakePost()
+    _notifier(post).notify("비용 상한", "오늘 상한에 닿았습니다 @everyone", "warn")
+    url, kw = post.calls[0]
+    assert url == FAKE and kw["timeout"] > 0
+    body = kw["json"]
+    assert body["content"] == "**🟠 비용 상한**\n오늘 상한에 닿았습니다 @everyone"
+    assert body["allowed_mentions"] == {"parse": []}
+    assert body["username"] == "논슬립 마케터"
+    assert "127.0.0.1" not in body["content"]
+    _notifier(post).notify("긴 오류", "가" * 3000, "error")
+    content = post.calls[1][1]["json"]["content"]
+    assert len(content) <= 2000 and content.startswith("**🔴 긴 오류**\n")
+
+
+@pytest.mark.parametrize(
+    "post", [FakePost(status=429), FakePost(status=500), FakePost(exc=RuntimeError(FAKE))]
+)
+def test_failures_never_raise_or_log_url(post: FakePost, caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="nsm.notify")
+    n = _notifier(post)
+    n.notify("게시 실패", "x", "error")
+    assert n.send_now("다른 제목", "x", "error") is False
+    assert "디스코드 알림 실패" in caplog.text
+    assert "secret-token-xyz" not in caplog.text
+
+
+def test_send_now_results() -> None:
+    assert _notifier(FakePost(204)).send_now("t", "b", "info") is True
+    assert _notifier(FakePost(200)).send_now("t", "b", "info") is True
+    bad = FakePost()
+    assert (
+        _notifier(bad, url="https://evil.example.com/api/webhooks/1/t").send_now("t", "b", "info")
+        is False
+    )
+    assert bad.calls == []
+
+
+def test_httpx_filter_hides_only_webhook_lines(caplog) -> None:
+    install_log_filter()
+    install_log_filter()  # 두 번 불러도 하나
+    lg = logging.getLogger("httpx")
+    assert sum(isinstance(f, WebhookLogFilter) for f in lg.filters) == 1
+    caplog.set_level(logging.INFO, logger="httpx")
+    lg.info('HTTP Request: POST %s "HTTP/1.1 204 No Content"', FAKE)
+    lg.info('HTTP Request: POST https://api.anthropic.com/v1/messages "HTTP/1.1 200 OK"')
+    assert "secret-token-xyz" not in caplog.text
+    assert "api.anthropic.com/v1/messages" in caplog.text
+
+
+def test_fanout_calls_next_after_failure(caplog) -> None:
+    got: list[str] = []
+
+    class Boom:
+        def notify(self, title, body, level):
+            raise RuntimeError("x")
+
+    class Ok:
+        def notify(self, title, body, level):
+            got.append(title)
+
+    FanoutNotifier(Boom(), Ok()).notify("t", "b", "warn")
+    assert got == ["t"]
+    assert "알림 실패" in caplog.text

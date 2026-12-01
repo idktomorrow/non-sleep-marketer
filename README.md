@@ -2,7 +2,7 @@
 
 **잠들지 않는 AI 가상 인플루언서 마케터.** 내 PC에 켜 두기만 하면, 내가 정한 가상 인물(페르소나)이 관심 주제의 자료를 모으고, 카드뉴스와 글을 만들어 인스타그램·스레드에 올리고, 댓글에 답하고, 성과를 정리합니다. 민감한 글과 댓글은 사람에게 넘기고, 법으로 정해진 가상인물·광고 표기는 자동으로 넣습니다.
 
-> 상태: **실계정 운영 중** · 2026-10-13부터 · 버전 0.4.51(버전은 pyproject.toml이 원본) · 인스타그램·스레드. 빠지거나 미흡한 부분은 [known-gaps.md](docs/known-gaps.md)에 모아 두었습니다.
+> 상태: **실계정 운영 중** · 2026-10-13부터 · 버전 0.4.52(버전은 pyproject.toml이 원본) · 인스타그램·스레드. 빠지거나 미흡한 부분은 [known-gaps.md](docs/known-gaps.md)에 모아 두었습니다.
 
 ![대시보드 "오늘" 화면](docs/samples/ui/after/1-overview-desktop.png)
 
@@ -19,7 +19,7 @@
 | 분류·임베딩 | Gemini REST를 httpx로 직접 호출(`gemini-3.5-flash-lite`, 임베딩 `gemini-embedding-2`). 실패하면 Claude 키가 있을 때 Claude(`claude-haiku-5-5`), 그다음 키워드 분류로 대체 | `nsm/adapters/classifier/`, `nsm/rag/gemini.py` |
 | 카드 배경 그림(선택, 기본 꺼짐) | OpenAI 이미지 API(`gpt-image-2.5-flare`) | `nsm/adapters/generator/image_api.py` |
 | 브라우저 | Aside 브라우저 + CLI(실계정 게시·댓글·지표) / Playwright Chromium(자료 수집: 수집 전용 프로필, 카드 HTML → PNG 렌더) | `nsm/adapters/drivers/`, `nsm/render/html_renderer.py` |
-| 그 외 | Pillow(브랜드 이미지), pypdf·openpyxl(올린 자료 읽기), PowerShell(Windows 토스트 알림·폴더 선택 창) | `nsm/adapters/notify/windows.py`, `nsm/app/folder_picker.py` |
+| 그 외 | Pillow(브랜드 이미지), pypdf·openpyxl(올린 자료 읽기), PowerShell(Windows 토스트 알림·폴더 선택 창), 디스코드 웹훅(밖에서 받는 알림) | `nsm/adapters/notify/windows.py`, `nsm/adapters/notify/webhook.py`, `nsm/app/folder_picker.py` |
 | 개발 | pytest, ruff, hatchling, GitHub Actions CI | `.github/workflows/ci.yml` |
 
 모델 이름은 기본값이고 `config.yaml`의 `models`에서 바꿉니다. 따로 띄우는 서버나 클라우드 배포는 없습니다(내 PC 한 대, 필요한 건 API 키). 유료는 Claude API와 (켰을 때) 이미지 API 호출뿐이고, Gemini는 무료 구간의 하루 한도 안이면 0원입니다([비용](#비용-실측-기준-대략) 참고).
@@ -70,7 +70,7 @@ flowchart LR
   PT --> CL[분류기<br/>gemini · claude · keyword]
   PT --> GEN[생성기<br/>claude_text · image_api]
   PT --> RD[렌더러<br/>카드 덱 → PNG]
-  PT --> NT[알림<br/>Windows 토스트]
+  PT --> NT[알림<br/>Windows 토스트 · 디스코드]
   PA --> DRV[브라우저 드라이버<br/>aside · playwright]
   SRC -->|naver · community · google_news 본문| DRV
   DRV --> Web[(인스타그램 / 스레드 / 네이버 검색 · 기사 · 커뮤니티)]
@@ -81,7 +81,7 @@ flowchart LR
 
 - **프로세스 하나**: `nsm run` 하나가 스케줄러(APScheduler)·엔진·대시보드(FastAPI, 127.0.0.1:8765)를 함께 띄우고, DB는 프리셋(브랜드)마다 DuckDB 파일 하나(`data.duckdb`)이고 이 프로세스만 엽니다. 따로 띄우는 서버는 없습니다.
 - **잡**: 엔진의 잡은 `collect`(자료 모으기)·`generate`(원고 만들기)·`publish`(게시)·`reply`(댓글)·`health`(상태 점검)·`metrics`(성과 읽기)·`weekly_report`(주간 리포트)·`maintenance`(백업·정리)·`index`(문서 색인)이고(`nsm/engine/runner.py`), 스케줄러가 여기에 놓친 일을 다시 돌리는 `catch_up`을 더합니다(`nsm/scheduler/app.py`). 잡은 한 번에 하나씩 돕니다.
-- **포트와 어댑터(헥사고날)**: 엔진은 벽의 콘센트(포트: 플랫폼·자료 소스·분류기·글 생성기·이미지 생성기·렌더러·알림·시계·비용, `nsm/ports/`)만 알고, 그 뒤에 꽂힌 플러그(어댑터: Claude·Gemini·Aside·Playwright·드라이런·Windows 알림, `nsm/adapters/`)는 모릅니다. 그래서 플러그만 바꿔 끼우면 됩니다. 예를 들어 분류기는 Gemini → Claude → 키워드 순서의 사슬이라, Gemini 호출이 실패하면(키 거절·한도 등) 엔진 코드를 건드리지 않고 다음 분류기로 넘어갑니다(ADR 0048). 드라이런과 실계정도 `settings.dry_run` 하나로 플랫폼 어댑터만 갈아 끼웁니다(드라이런 어댑터는 올리는 대신 미리보기 폴더에 저장, `nsm/runtime.py`).
+- **포트와 어댑터(헥사고날)**: 엔진은 벽의 콘센트(포트: 플랫폼·자료 소스·분류기·글 생성기·이미지 생성기·렌더러·알림·시계·비용, `nsm/ports/`)만 알고, 그 뒤에 꽂힌 플러그(어댑터: Claude·Gemini·Aside·Playwright·드라이런·Windows 알림·디스코드 웹훅, `nsm/adapters/`)는 모릅니다. 그래서 플러그만 바꿔 끼우면 됩니다. 예를 들어 분류기는 Gemini → Claude → 키워드 순서의 사슬이라, Gemini 호출이 실패하면(키 거절·한도 등) 엔진 코드를 건드리지 않고 다음 분류기로 넘어갑니다(ADR 0048). 드라이런과 실계정도 `settings.dry_run` 하나로 플랫폼 어댑터만 갈아 끼웁니다(드라이런 어댑터는 올리는 대신 미리보기 폴더에 저장, `nsm/runtime.py`).
 - **원고의 일생**: `draft` → `pending_review`(사람 검토) 또는 `approved` → 게시 중(`publishing`, 게시 기록의 상태) → `published`, 언제든 `discarded`(폐기).
 - **사람이 개입하는 곳**: 원고 검토·승인, 사람에게 넘어온 댓글, 설정(페르소나·브랜드·운영·API 키), 주간 리포트를 보고 다음 주 방향 정하기.
 
@@ -90,6 +90,7 @@ flowchart LR
 - **요청 제한·로그인 풀림**: 플랫폼이 요청 제한(HTTP 429)을 걸면 멈추지 않고 정해진 시간 쉽니다(ADR 0038). 30분마다 로그인 상태를 점검해 풀렸으면 그 플랫폼만 멈추고 알립니다.
 - **놓친 일 따라잡기**: 예정 시각에 PC가 꺼져 있었거나 절전이었으면, 켠 뒤 90초와 그 뒤 30분마다 오늘 못 한 일을 한 번 돌립니다(ADR 0066).
 - **매일 백업**: 새벽 4시 30분에 DB를 백업해 최근 7개를 남기고, 설정에서 고른 복사 폴더(구글 드라이브·OneDrive 등)에도 한 부 더 둡니다(ADR 0074).
+- **디스코드 알림**: 설정 화면에 디스코드 웹훅 주소를 넣으면 로그인 끊김·게시 실패·비용 상한 같은 경고·오류가 휴대폰 디스코드로도 옵니다. 주소는 Windows 자격 증명 관리자에만 둡니다(ADR 0083).
 - **API 키 점검**: 하루 한 번 키마다 비용 없는 조회로 자동 확인하고, 적어 둔 만료일 7·3·1일 전과 당일에 알립니다. 실행 중 키가 거절되면 바로 알립니다(ADR 0077).
 
 ## 하루가 이렇게 흘러갑니다
@@ -117,12 +118,12 @@ flowchart LR
 | `v0.2-live` | 2026-10-13 | 실계정 연결(스레드·인스타그램), 주간 리포트, 카드뉴스 렌더러. 이날 실계정 첫 실행 |
 | `v0.3-mvp` | 2026-10-13 | 원고 품질, 카드 편집 화면, 대시보드 디자인 |
 | `v0.4-quality` | 2026-10-15 | 계약 테스트, 품질 체크리스트, 카드 스타일 3종 |
-| 지금 | 0.4.51 | 운영하며 고친 안정화·문서 질문(RAG)·장애 화면·백업·API 키 점검 |
+| 지금 | 0.4.52 | 운영하며 고친 안정화·문서 질문(RAG)·장애 화면·백업·API 키 점검 |
 
-숫자로 보면 (저장소 기준, 2026-11-30)
-- 테스트 **1,763개** (`uv run pytest --co`의 마지막 줄, 실계정 계약 테스트 13개는 기본 제외)
-- 설계 결정 기록(ADR) **82개** ([docs/adr/](docs/adr/README.md))
-- 배치 **99개**, 배치마다 devlog 한 편 ([docs/devlog/](docs/devlog/README.md))
+숫자로 보면 (저장소 기준, 2026-12-01)
+- 테스트 **1,799개** (`uv run pytest --co`의 마지막 줄, 실계정 계약 테스트 13개는 기본 제외)
+- 설계 결정 기록(ADR) **83개** ([docs/adr/](docs/adr/README.md))
+- 배치 **100개**, 배치마다 devlog 한 편 ([docs/devlog/](docs/devlog/README.md))
 - 운영 중 장애 기록 **17건** ([docs/incidents/](docs/incidents/README.md))
 
 남은 과제는 [known-gaps.md](docs/known-gaps.md)에 있습니다.
@@ -238,5 +239,5 @@ The engine talks only to ports; adapters (Claude, Gemini, Aside/Playwright brows
 Reliability: isolated job failures with retries, rate-limit back-off, login-loss detection, catch-up of missed jobs, daily backups and API-key expiry alerts.
 A RAG chatbot (`/ask`) answers questions from project docs, collected sources and our own posts, with citations.
 **Stack**: Python 3.12 + uv + Typer; DuckDB (tables and RAG vector search via `list_cosine_similarity`, no external vector DB); FastAPI + Jinja2 + HTMX; APScheduler 3; Claude API (generation, RAG answers, failure diagnosis); Gemini REST via httpx (classification, embeddings); optional OpenAI image API; Aside browser for publishing and comments, Playwright Chromium for collection and card rendering; pytest, ruff, GitHub Actions. Nothing to deploy (one PC plus API keys); paid calls are Claude and the optional image API, with Gemini on its free tier.
-**Status**: running on live accounts since 2026-10-13, version 0.4.51 (pyproject.toml is the source), 1,763 tests, 82 ADRs, 99 batches with devlogs, 17 incident write-ups.
+**Status**: running on live accounts since 2026-10-13, version 0.4.52 (pyproject.toml is the source), 1,799 tests, 83 ADRs, 100 batches with devlogs, 17 incident write-ups.
 Keys stay in the Windows Credential Manager; required AI, virtual-person and ad labels are inserted automatically and cannot be turned off.
