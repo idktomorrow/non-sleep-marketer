@@ -863,37 +863,62 @@ def create_app(state: AppState) -> FastAPI:
             raise HTTPException(404, "이 화면에서는 비밀값을 다루지 않습니다")
         return state.secrets
 
+    def _discord_panel(request: Request, msg: str) -> Response:
+        """HTMX면 디스코드 절 조각만, 아니면(자바스크립트 꺼짐·옛 폼) 설정 화면으로 되돌린다(C64).
+        조각에는 등록 여부만 싣고 주소는 싣지 않는다."""
+        if not request.headers.get("HX-Request"):
+            return back(f"/settings?webhook={msg}#alerts")
+        store = state.secrets
+        return templates.TemplateResponse(
+            request,
+            "settings_discord.html",
+            {
+                "csrf": state.csrf_token,
+                "webhook_present": bool(store and store.get(WEBHOOK_SECRET)),
+                "v": form_values(state.get_config()),
+                "webhook_msg": msg,
+            },
+        )
+
     @app.post("/settings/webhook", dependencies=[Depends(check_csrf)])
-    def webhook_save(value: str = Form("")) -> RedirectResponse:
+    async def webhook_save(request: Request) -> Response:
+        """디스코드 절을 한 번에 저장(C64): 체크 칸 둘 + 주소(비우면 주소는 그대로).
+        async: save_settings와 같은 이벤트 루프에서 set_config 읽기→쓰기가 엇갈리지 않게"""
         store = _secrets()
-        url = value.strip()
-        if not is_discord_webhook(url):  # 주소는 오류 문구에도 싣지 않는다
-            raise HTTPException(400, "디스코드 웹훅 주소가 아닙니다")
-        try:
-            store.set(WEBHOOK_SECRET, url)
-        except Exception as e:  # noqa: BLE001  keyring 백엔드 오류: 500 대신 화면 안내(C63 리뷰)
-            log.warning("웹훅 주소 저장 실패(%s)", type(e).__name__)
-            return back("/settings?webhook=save_error#alerts")
-        return back("/settings?webhook=saved#alerts")
+        form = await request.form()
+        url = str(form.get("value", "")).strip()
+        if url:
+            if not is_discord_webhook(url):  # 주소는 오류 문구에도 싣지 않는다
+                raise HTTPException(400, "디스코드 웹훅 주소가 아닙니다")
+            try:
+                store.set(WEBHOOK_SECRET, url)
+            except Exception as e:  # noqa: BLE001  keyring 백엔드 오류: 체크 칸도 저장하지 않는다
+                log.warning("웹훅 주소 저장 실패(%s)", type(e).__name__)
+                return _discord_panel(request, "save_error")
+        new = state.get_config().model_copy(deep=True)
+        new.settings.webhook_notifications = form.get("webhook_notifications") == "on"
+        new.settings.webhook_info = form.get("webhook_info") == "on"
+        state.set_config(new)  # 바뀐 경로만 합쳐 쓴다(C62 merge_save)
+        on = state.get_config().settings.webhook_notifications
+        return _discord_panel(
+            request, "saved_no_url" if on and not store.get(WEBHOOK_SECRET) else "saved"
+        )
 
     @app.post("/settings/webhook/delete", dependencies=[Depends(check_csrf)])
-    def webhook_delete() -> RedirectResponse:
+    def webhook_delete(request: Request) -> Response:
         store = _secrets()
-        store.delete(
-            WEBHOOK_SECRET
-        )  # keyring delete는 실패를 삼키므로 결과는 다시 읽어 본다(C63 리뷰)
-        if store.get(WEBHOOK_SECRET):
-            return back("/settings?webhook=delete_error#alerts")
-        return back("/settings?webhook=deleted#alerts")
+        # keyring delete는 실패를 삼키므로 결과는 다시 읽어 본다(C63 리뷰)
+        store.delete(WEBHOOK_SECRET)
+        return _discord_panel(request, "delete_error" if store.get(WEBHOOK_SECRET) else "deleted")
 
     @app.post("/settings/webhook/test", dependencies=[Depends(check_csrf)])
-    def webhook_test() -> RedirectResponse:
+    def webhook_test(request: Request) -> Response:
         # 동기 def: 스레드풀에서 돌아 전송(최대 10초)이 이벤트 루프를 막지 않는다
         store = _secrets()
         if not store.get(WEBHOOK_SECRET):
-            return back("/settings?webhook=missing#alerts")
+            return _discord_panel(request, "missing")
         send = state.webhook_test or (lambda: send_test(lambda: store.get(WEBHOOK_SECRET)))
-        return back(f"/settings?webhook={'ok' if send() else 'fail'}#alerts")
+        return _discord_panel(request, "ok" if send() else "fail")
 
     # ------------------------------------------------------------------ 검토 대기열
 
