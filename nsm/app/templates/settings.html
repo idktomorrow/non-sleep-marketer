@@ -7,13 +7,6 @@
 {% if simple and copy_notice %}<div class="notice warn">백업 복사 폴더: {{ copy_notice }} (오른쪽 위 <b>고급</b>에서 고칠 수 있습니다)</div>{% endif %}
 {% if request.query_params.get('notified') == 'off' %}<div class="notice warn">알림이 꺼져 있어 보내지 않았습니다. 아래 "Windows 알림 받기"를 켜고 저장하세요.</div>
 {% elif request.query_params.get('notified') %}<div class="notice info">테스트 알림을 보냈습니다. 화면 오른쪽 아래에 "논슬립 마케터 알림 테스트"가 보이지 않으면 Windows 설정 → 시스템 → 알림에서 알림과 "방해 금지"를 확인하세요.</div>{% endif %}
-{% if webhook_msg == 'saved' %}<div class="notice info">웹훅 주소를 저장했습니다. "디스코드로 경고·오류 알림 받기"를 켜고 저장한 뒤, 테스트를 눌러 휴대폰에 오는지 확인하세요.</div>
-{% elif webhook_msg == 'deleted' %}<div class="notice info">웹훅 주소를 지웠습니다.</div>
-{% elif webhook_msg == 'ok' %}<div class="notice info">디스코드로 보냈습니다.</div>
-{% elif webhook_msg == 'fail' %}<div class="notice bad">보내지 못했습니다. 주소가 맞는지, 웹훅이 삭제되지 않았는지 확인하세요(로그 '디스코드 알림 실패').</div>
-{% elif webhook_msg == 'save_error' %}<div class="notice bad">웹훅 주소를 저장하지 못했습니다. Windows 자격 증명 관리자를 쓸 수 있는지 확인하세요(로그 '웹훅 주소 저장 실패').</div>
-{% elif webhook_msg == 'delete_error' %}<div class="notice bad">웹훅 주소를 지우지 못했습니다. 알림이 계속 갈 수 있습니다. Windows 자격 증명 관리자에서 non-sleep-marketer의 discord_webhook_url을 직접 지우세요.</div>
-{% elif webhook_msg == 'missing' %}<div class="notice warn">등록된 웹훅 주소가 없습니다. 먼저 주소를 저장하세요.</div>{% endif %}
 {% if error %}<div class="notice bad">저장하지 못했습니다. {{ error }}</div>{% endif %}
 <nav class="jump small" aria-label="설정 절 바로가기">{% for id, label, show in [('presets', '프리셋', can_presets), ('persona', '페르소나', true), ('brand', '브랜드', true), ('ops', '운영', true), ('backup', '백업', not simple), ('alerts', '알림', true), ('brand-images', '그림', can_brand_images), ('api-keys', 'API 키', can_keys), ('doc-index', '문서 색인', true)] if show %}<a href="#{{ id }}">{{ label }}</a>{% endfor %}</nav>
 
@@ -159,16 +152,7 @@
   <label class="check"><input type="checkbox" name="desktop_notifications" {% if v.desktop_notifications == 'on' %}checked{% endif %}> Windows 알림 받기 <span class="hint">검토할 원고, 사람이 확인할 댓글, 로그인 필요, 게시 실패, 비용 상한, "지금 실행" 완료 때 화면 오른쪽 아래에 알림을 띄웁니다. 꺼도 대시보드의 할 일 목록과 진행 표시는 그대로입니다</span></label>
   <p class="small" style="margin-bottom:0"><button class="btn-sm" type="submit" form="notify-test-form">테스트 알림 보내기</button> <span class="muted">저장한 설정 기준으로 보냅니다</span></p>
   {% if can_keys %}
-  <h3 id="discord">디스코드로도 받기</h3>
-  <input type="hidden" name="webhook_section" value="1">
-  <label class="check"><input type="checkbox" name="webhook_notifications" {% if v.webhook_notifications == 'on' %}checked{% endif %}> 디스코드로 경고·오류 알림 받기 <span class="hint">로그인 끊김, 게시 실패, 비용 상한 같은 알림을 디스코드 채널로도 보냅니다. 집 PC를 켜 두고 밖에 있을 때 휴대폰으로 받습니다</span></label>
-  <label class="check"><input type="checkbox" name="webhook_info" {% if v.webhook_info == 'on' %}checked{% endif %}> 정보 알림도 보내기(기본은 경고·오류만) <span class="hint">검토 대기, "지금 실행" 완료 같은 알림도 보냅니다. 하루 몇 번씩 울릴 수 있습니다</span></label>
-  <p class="small webhook-line">웹훅 주소: {% if webhook_present %}<span class="badge ok">등록됨</span>{% else %}<span class="muted">없음</span>{% endif %}
-    <input type="password" name="value" form="webhook-save-form" autocomplete="off" spellcheck="false" aria-label="디스코드 웹훅 주소" placeholder="{{ '새 주소를 넣으면 바꿉니다' if webhook_present else '웹훅 주소 붙여 넣기' }}">
-    <button class="btn-sm" type="submit" form="webhook-save-form">주소 저장</button>
-    {% if webhook_present %}<button class="btn-sm" type="submit" form="webhook-delete-form">지우기</button>{% endif %}
-    <button class="btn-sm" type="submit" form="webhook-test-form">디스코드로 테스트 보내기</button></p>
-  <p class="hint small" style="margin-bottom:0">디스코드 서버 → 채널 설정 → 연동 → 웹훅 → 웹훅 URL 복사. 이 주소를 아는 사람은 그 채널에 글을 쓸 수 있으니 공유하지 마세요. Windows 자격 증명 관리자에만 저장하고 다시 보여 주지 않습니다. 체크 칸은 아래 "저장"으로, 주소는 "주소 저장"으로 따로 저장합니다</p>
+  {% include "settings_discord.html" %}
   {% endif %}
 </div>
 
@@ -236,9 +220,9 @@
 
 <form id="notify-test-form" method="post" action="/notify/test"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
 {% if can_keys %}{# 디스코드 웹훅(C63): 설정 저장 폼 안에 중첩하지 않고, 위 칸·버튼이 form 속성으로 가리킨다 #}
-<form id="webhook-save-form" method="post" action="/settings/webhook" autocomplete="off"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
-<form id="webhook-delete-form" method="post" action="/settings/webhook/delete" onsubmit="return confirm('디스코드 웹훅 주소를 지울까요?')"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
-<form id="webhook-test-form" method="post" action="/settings/webhook/test"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+<form id="webhook-save-form" method="post" action="/settings/webhook" autocomplete="off" hx-post="/settings/webhook" hx-target="#discord-panel" hx-swap="outerHTML"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+<form id="webhook-delete-form" method="post" action="/settings/webhook/delete" hx-post="/settings/webhook/delete" hx-target="#discord-panel" hx-swap="outerHTML" hx-include="#discord-panel input[type=checkbox], #discord-panel input[name=webhook_section]" hx-confirm="디스코드 웹훅 주소를 지울까요?" onsubmit="return window.htmx ? true : confirm('디스코드 웹훅 주소를 지울까요?')"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+<form id="webhook-test-form" method="post" action="/settings/webhook/test" hx-post="/settings/webhook/test" hx-target="#discord-panel" hx-swap="outerHTML" hx-include="#discord-panel input[type=checkbox], #discord-panel input[name=webhook_section]"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
 {% endif %}
 
 <h2 id="fixed">여기서 바꾸지 않는 것</h2>
@@ -283,9 +267,14 @@ document.querySelectorAll('input[type=color][data-for]').forEach(function (picke
 // 저장하지 않고 떠나면 알린다
 (function () {
   var f = document.getElementById('settings-form'), dirty = false;
-  f.addEventListener('input', function () { dirty = true; });
+  // 다른 폼(form 속성: 디스코드 절 등)에 속한 칸은 메인 설정의 바뀜이 아니다(C64). input은 DOM을 따라 올라오므로 주인 폼을 본다
+  f.addEventListener('input', function (e) { if (e.target.form !== f) return; dirty = true; });
   f.addEventListener('submit', function () { dirty = false; });
-  window.addEventListener('beforeunload', function (e) { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+  // 디스코드 절(webhook-save-form)은 따로 센다: 메인 "저장"으로는 저장되지 않으니, 안 저장하고 떠나면 역시 알린다(C64 리뷰)
+  var discordDirty = false;
+  f.addEventListener('input', function (e) { if (e.target.form && e.target.form.id === 'webhook-save-form') discordDirty = true; });
+  document.addEventListener('submit', function (e) { if (e.target.id === 'webhook-save-form') discordDirty = false; });
+  window.addEventListener('beforeunload', function (e) { if (dirty || discordDirty) { e.preventDefault(); e.returnValue = ''; } });
 })();
 </script>
 <script src="{{ asset('settings.js') }}" defer></script>

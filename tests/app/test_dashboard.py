@@ -518,7 +518,7 @@ def test_webhook_save_shows_registered_but_never_url(hook_env) -> None:
     assert r.status_code == 303 and r.headers["location"] == "/settings?webhook=saved#alerts"
     assert hook_env["state"].secrets.get(WEBHOOK_SECRET) == FAKE_HOOK
     html = hook_env["client"].get("/settings?webhook=saved").text
-    assert "등록됨" in html and "웹훅 주소를 저장했습니다" in html
+    assert "등록됨" in html and "디스코드 설정을 저장했습니다" in html
     assert "secret-token-xyz" not in html and "/api/webhooks/" not in html
     # 설정 저장 폼 안에 다른 form이 중첩되지 않는다
     form_html = html.split('id="settings-form"', 1)[1].split("</form>", 1)[0]
@@ -557,7 +557,7 @@ def test_webhook_checkboxes_saved_only_with_section_mark(hook_env) -> None:
 
 def test_webhook_section_hidden_without_secrets(env) -> None:
     html = env["client"].get("/settings").text
-    assert 'id="discord"' not in html and "webhook-save-form" not in html
+    assert 'id="discord"' not in html and '<form id="webhook-save-form"' not in html
 
 
 def test_webhook_test_results(hook_env) -> None:
@@ -631,3 +631,227 @@ def test_webhook_delete_failure_is_reported(hook_env) -> None:
     hook_env["state"].secrets = Stuck({WEBHOOK_SECRET: FAKE_HOOK})
     r = _post(hook_env, "/settings/webhook/delete")
     assert r.headers["location"] == "/settings?webhook=delete_error#alerts"
+
+
+# ------------------------------------------------------------------ 디스코드 절 한 번에 저장·HTMX(C64)
+
+HX = {"HX-Request": "true"}
+
+
+def _hx(env, url: str, **data):
+    return env["client"].post(
+        url,
+        data={"csrf": env["state"].csrf_token, **data},
+        headers=HX,
+        follow_redirects=False,
+    )
+
+
+def test_discord_save_htmx_returns_panel_else_redirect(hook_env) -> None:
+    r = _hx(hook_env, "/settings/webhook", value=FAKE_HOOK)
+    assert r.status_code == 200 and 'id="discord-panel"' in r.text
+    assert "디스코드 설정을 저장했습니다" in r.text and "등록됨" in r.text
+    assert "location" not in r.headers
+    r = _post(hook_env, "/settings/webhook", value=FAKE_HOOK)
+    assert r.status_code == 303 and r.headers["location"] == "/settings?webhook=saved#alerts"
+
+
+def test_discord_save_checks_only_keeps_url(hook_env) -> None:
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    hook_env["state"].secrets.set(WEBHOOK_SECRET, FAKE_HOOK)
+    r = _hx(
+        hook_env,
+        "/settings/webhook",
+        webhook_section="1",
+        webhook_notifications="on",
+        webhook_info="on",
+        value="",
+    )
+    assert r.status_code == 200
+    s = hook_env["holder"]["cfg"].settings
+    assert s.webhook_notifications is True and s.webhook_info is True
+    assert hook_env["state"].secrets.get(WEBHOOK_SECRET) == FAKE_HOOK
+    # 체크를 끄고 저장하면 꺼진다(표식은 있음)
+    _hx(hook_env, "/settings/webhook", webhook_section="1", value="")
+    s = hook_env["holder"]["cfg"].settings
+    assert s.webhook_notifications is False and s.webhook_info is False
+
+
+def test_discord_save_url_and_checks_together(hook_env) -> None:
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    r = _hx(
+        hook_env,
+        "/settings/webhook",
+        webhook_section="1",
+        webhook_notifications="on",
+        value=f" {FAKE_HOOK} ",
+    )
+    assert r.status_code == 200 and "웹훅 주소가 없어" not in r.text
+    assert hook_env["state"].secrets.get(WEBHOOK_SECRET) == FAKE_HOOK
+    assert hook_env["holder"]["cfg"].settings.webhook_notifications is True
+    assert 'name="webhook_notifications" form="webhook-save-form" checked' in r.text
+
+
+def test_discord_save_bad_url_changes_nothing(hook_env) -> None:
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    before = hook_env["holder"]["cfg"]
+    bad = "https://evil.example.com/api/webhooks/1/secret-token-xyz"
+    r = _post(
+        hook_env, "/settings/webhook", webhook_section="1", webhook_notifications="on", value=bad
+    )
+    assert r.status_code == 400
+    r = _hx(
+        hook_env, "/settings/webhook", webhook_section="1", webhook_notifications="on", value=bad
+    )
+    assert r.status_code == 400 and r.headers["content-type"].startswith("text/html")
+    assert "디스코드 웹훅 주소가 아닙니다" in r.text and "secret-token-xyz" not in r.text
+    assert hook_env["holder"]["cfg"] is before
+    assert hook_env["state"].secrets.get(WEBHOOK_SECRET) is None
+
+
+def test_discord_save_keyring_error_saves_no_checks(hook_env) -> None:
+    from nsm.config.secrets import MemorySecretStore
+
+    class Broken(MemorySecretStore):
+        def set(self, key, value):
+            raise RuntimeError(value)
+
+    hook_env["state"].secrets = Broken()
+    before = hook_env["holder"]["cfg"]
+    r = _hx(
+        hook_env,
+        "/settings/webhook",
+        webhook_section="1",
+        webhook_notifications="on",
+        value=FAKE_HOOK,
+    )
+    assert r.status_code == 200 and "저장하지 못했습니다" in r.text
+    assert "secret-token-xyz" not in r.text
+    assert hook_env["holder"]["cfg"] is before
+
+
+def test_main_settings_save_keeps_discord_checks(hook_env) -> None:
+    """메인 설정 폼에는 이제 디스코드 칸이 없다: 저장해도 켜 둔 값을 지킨다(표식 없음)."""
+    from nsm.app.settings_form import form_values
+
+    _hx(
+        hook_env,
+        "/settings/webhook",
+        webhook_section="1",
+        webhook_notifications="on",
+        webhook_info="on",
+        value="",
+    )
+    html = hook_env["client"].get("/settings").text
+    main = html.split('id="settings-form"', 1)[1].split("</form>", 1)[0]
+    # 디스코드 칸은 모두 웹훅 저장 폼에 속한다
+    for name in ("webhook_section", "webhook_notifications", "webhook_info", "value"):
+        tag = main.split(f'name="{name}"', 1)[1].split(">", 1)[0]
+        assert 'form="webhook-save-form"' in tag, name
+    form = {
+        k: v
+        for k, v in form_values(hook_env["holder"]["cfg"]).items()
+        if not k.startswith("webhook")
+    }
+    assert _post(hook_env, "/settings", **form).status_code == 303
+    s = hook_env["holder"]["cfg"].settings
+    assert s.webhook_notifications is True and s.webhook_info is True
+
+
+def test_discord_panel_never_contains_url(hook_env) -> None:
+    hook_env["state"].webhook_test = lambda: True
+    for url, data in (
+        ("/settings/webhook", {"value": FAKE_HOOK, "webhook_notifications": "on"}),
+        ("/settings/webhook/test", {}),
+        ("/settings/webhook/delete", {}),
+    ):
+        r = _hx(hook_env, url, **data)
+        assert "secret-token-xyz" not in r.text and "/api/webhooks/" not in r.text
+    html = hook_env["client"].get("/settings").text
+    assert "secret-token-xyz" not in html
+
+
+def test_discord_save_without_url_says_not_sending(hook_env) -> None:
+    r = _hx(
+        hook_env, "/settings/webhook", webhook_section="1", webhook_notifications="on", value=""
+    )
+    assert "웹훅 주소가 없어 아직 보내지 않습니다" in r.text
+    r = _post(
+        hook_env, "/settings/webhook", webhook_section="1", webhook_notifications="on", value=""
+    )
+    assert r.headers["location"] == "/settings?webhook=saved_no_url#alerts"
+    html = hook_env["client"].get("/settings?webhook=saved_no_url").text
+    assert html.count("웹훅 주소가 없어 아직 보내지 않습니다") == 1
+
+
+def test_discord_delete_and_test_htmx_or_redirect(hook_env) -> None:
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    r = _hx(hook_env, "/settings/webhook/test")
+    assert r.status_code == 200 and "등록된 웹훅 주소가 없습니다" in r.text
+    hook_env["state"].secrets.set(WEBHOOK_SECRET, FAKE_HOOK)
+    hook_env["state"].webhook_test = lambda: True
+    r = _hx(hook_env, "/settings/webhook/test")
+    assert r.status_code == 200 and "디스코드로 보냈습니다" in r.text
+    assert _post(hook_env, "/settings/webhook/test").headers["location"] == (
+        "/settings?webhook=ok#alerts"
+    )
+    r = _hx(hook_env, "/settings/webhook/delete")
+    assert r.status_code == 200 and "웹훅 주소를 지웠습니다" in r.text and "없음" in r.text
+    assert 'form="webhook-delete-form"' not in r.text
+    hook_env["state"].secrets.set(WEBHOOK_SECRET, FAKE_HOOK)
+    assert _post(hook_env, "/settings/webhook/delete").headers["location"] == (
+        "/settings?webhook=deleted#alerts"
+    )
+
+
+def test_settings_page_has_single_webhook_banner_and_htmx_forms(hook_env) -> None:
+    html = hook_env["client"].get("/settings?webhook=ok").text
+    assert html.count("디스코드로 보냈습니다") == 1
+    for fid in ("webhook-save-form", "webhook-delete-form", "webhook-test-form"):
+        tag = html.split(f'<form id="{fid}"', 1)[1].split(">", 1)[0]
+        assert 'hx-target="#discord-panel"' in tag and 'hx-swap="outerHTML"' in tag
+    assert 'hx-confirm="디스코드 웹훅 주소를 지울까요?"' in html
+    assert "if (e.target.form !== f) return;" in html
+
+
+def test_discord_save_without_mark_keeps_checks(hook_env) -> None:
+    """주소만 보내는 옛 폼(0.4.52 탭)은 켜 둔 체크를 끄지 않는다(C64 리뷰)."""
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    _hx(hook_env, "/settings/webhook", webhook_section="1", webhook_notifications="on", value="")
+    r = _post(hook_env, "/settings/webhook", value=FAKE_HOOK)
+    assert r.headers["location"] == "/settings?webhook=saved#alerts"
+    assert hook_env["state"].secrets.get(WEBHOOK_SECRET) == FAKE_HOOK
+    assert hook_env["holder"]["cfg"].settings.webhook_notifications is True
+
+
+def test_discord_test_and_delete_keep_unsaved_checks(hook_env) -> None:
+    """테스트·지우기가 조각을 갈아 끼워도 저장 안 한 체크는 그대로 보이고, 저장은 안 된다(C64 리뷰)."""
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    hook_env["state"].secrets.set(WEBHOOK_SECRET, FAKE_HOOK)
+    hook_env["state"].webhook_test = lambda: True
+    checked = 'name="webhook_notifications" form="webhook-save-form" checked'
+    r = _hx(hook_env, "/settings/webhook/test", webhook_section="1", webhook_notifications="on")
+    assert checked in r.text
+    assert hook_env["holder"]["cfg"].settings.webhook_notifications is False
+    r = _hx(hook_env, "/settings/webhook/delete", webhook_section="1", webhook_notifications="on")
+    assert checked in r.text and "웹훅 주소를 지웠습니다" in r.text
+    assert hook_env["holder"]["cfg"].settings.webhook_notifications is False
+    # 체크 칸이 안 오면(옛 폼) 저장된 값대로
+    r = _hx(hook_env, "/settings/webhook/test")
+    assert checked not in r.text
+
+
+def test_discord_forms_include_checks_and_delete_confirms_without_htmx(hook_env) -> None:
+    html = hook_env["client"].get("/settings").text
+    for fid in ("webhook-delete-form", "webhook-test-form"):
+        tag = html.split(f'<form id="{fid}"', 1)[1].split(">", 1)[0]
+        assert "hx-include=" in tag and "webhook_section" in tag
+    tag = html.split('<form id="webhook-delete-form"', 1)[1].split(">", 1)[0]
+    assert "window.htmx ? true : confirm(" in tag
+    assert "discordDirty" in html
