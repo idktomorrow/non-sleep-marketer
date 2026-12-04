@@ -121,7 +121,7 @@ flowchart LR
 | 지금 | 0.4.54 | 운영하며 고친 안정화·문서 질문(RAG)·장애 화면·백업·API 키 점검 |
 
 숫자로 보면 (저장소 기준, 2026-12-04)
-- 테스트 **1,838개** (`uv run pytest --co`의 마지막 줄, 실계정 계약 테스트 13개는 기본 제외)
+- 테스트 **1,843개** (`uv run pytest --co`의 마지막 줄, 실계정 계약 테스트 13개는 기본 제외)
 - 설계 결정 기록(ADR) **83개** ([docs/adr/](docs/adr/README.md))
 - 배치 **102개**, 배치마다 devlog 한 편 ([docs/devlog/](docs/devlog/README.md))
 - 운영 중 장애 기록 **17건** ([docs/incidents/](docs/incidents/README.md))
@@ -239,5 +239,5 @@ The engine talks only to ports; adapters (Claude, Gemini, Aside/Playwright brows
 Reliability: isolated job failures with retries, rate-limit back-off, login-loss detection, catch-up of missed jobs, daily backups and API-key expiry alerts.
 A RAG chatbot (`/ask`) answers questions from project docs, collected sources and our own posts, with citations.
 **Stack**: Python 3.12 + uv + Typer; DuckDB (tables and RAG vector search via `list_cosine_similarity`, no external vector DB); FastAPI + Jinja2 + HTMX; APScheduler 3; Claude API (generation, RAG answers, failure diagnosis); Gemini REST via httpx (classification, embeddings); optional OpenAI image API; Aside browser for publishing and comments, Playwright Chromium for collection and card rendering; pytest, ruff, GitHub Actions. Nothing to deploy (one PC plus API keys); paid calls are Claude and the optional image API, with Gemini on its free tier.
-**Status**: running on live accounts since 2026-10-13, version 0.4.54 (pyproject.toml is the source), 1,838 tests, 83 ADRs, 102 batches with devlogs, 17 incident write-ups.
+**Status**: running on live accounts since 2026-10-13, version 0.4.54 (pyproject.toml is the source), 1,843 tests, 83 ADRs, 102 batches with devlogs, 17 incident write-ups.
 Keys stay in the Windows Credential Manager; required AI, virtual-person and ad labels are inserted automatically and cannot be turned off.

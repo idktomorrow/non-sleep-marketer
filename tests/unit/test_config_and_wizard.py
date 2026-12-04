@@ -236,6 +236,10 @@ def _settings_dict(**extra) -> dict:
         ({"webhook_notifications": True}, "warn"),
         ({"webhook_notifications": True, "webhook_info": True}, "info"),  # ③
         ({"webhook_info": True}, "off"),
+        # 따옴표 친 값은 예전처럼 pydantic 규칙으로(C65 리뷰)
+        ({"webhook_notifications": "false", "webhook_info": "true"}, "off"),
+        ({"webhook_notifications": "yes", "webhook_info": "no"}, "warn"),
+        ({"webhook_notifications": "on", "webhook_info": "1"}, "info"),
     ],
 )
 def test_old_webhook_switches_become_level(old: dict, level: str) -> None:

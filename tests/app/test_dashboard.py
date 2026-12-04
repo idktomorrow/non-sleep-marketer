@@ -869,7 +869,7 @@ def test_discord_bad_level_changes_nothing(hook_env) -> None:  # ⑭
     assert r.status_code == 400 and "디스코드 알림 수준이 맞지 않습니다" in r.text
     assert hook_env["holder"]["cfg"] is before
     assert hook_env["state"].secrets.get(WEBHOOK_SECRET) is None
-    r = _post(hook_env, "/settings/webhook", webhook_section="1", value=new_url)  # 수준 빠짐
+    r = _post(hook_env, "/settings/webhook", webhook_section="1", webhook_level="", value=new_url)
     assert r.status_code == 400 and hook_env["state"].secrets.get(WEBHOOK_SECRET) is None
 
 
@@ -886,3 +886,46 @@ def test_main_settings_rejects_bad_level_with_mark(hook_env) -> None:
     form = {**form_values(hook_env["holder"]["cfg"]), "webhook_section": "1", "webhook_level": "x"}
     r = _post(hook_env, "/settings", **form)
     assert r.status_code == 400 and "디스코드 알림 수준이 맞지 않습니다" in r.text
+
+
+def test_discord_save_from_old_tab_maps_checkboxes(hook_env) -> None:
+    """업그레이드 전(0.4.53)에 열어 둔 탭: 표식 + 체크 둘만 오고 webhook_level은 없다(C65 리뷰)."""
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    r = _hx(
+        hook_env,
+        "/settings/webhook",
+        webhook_section="1",
+        webhook_notifications="on",
+        value=FAKE_HOOK,
+    )
+    assert r.status_code == 200 and "디스코드 설정을 저장했습니다" in r.text
+    assert hook_env["state"].secrets.get(WEBHOOK_SECRET) == FAKE_HOOK
+    assert hook_env["holder"]["cfg"].settings.webhook_level == "warn"
+    _hx(
+        hook_env,
+        "/settings/webhook",
+        webhook_section="1",
+        webhook_notifications="on",
+        webhook_info="on",
+        value="",
+    )
+    assert hook_env["holder"]["cfg"].settings.webhook_level == "info"
+    _hx(hook_env, "/settings/webhook", webhook_section="1", value="")  # 체크 둘 다 끔
+    assert hook_env["holder"]["cfg"].settings.webhook_level == "off"
+
+
+def test_main_settings_from_pre_c64_page_saves_with_checkboxes(hook_env) -> None:
+    """C64 전 화면은 표식·체크가 메인 폼 안에 있었다: 다른 칸 저장이 막히지 않는다(C65 리뷰)."""
+    from nsm.app.settings_form import form_values
+
+    form = {
+        **form_values(hook_env["holder"]["cfg"]),
+        "daily_cost_cap_usd": "1.5",
+        "webhook_section": "1",
+        "webhook_notifications": "on",
+    }
+    del form["webhook_level"]
+    assert _post(hook_env, "/settings", **form).status_code == 303
+    s = hook_env["holder"]["cfg"].settings
+    assert s.webhook_level == "warn" and s.daily_cost_cap_usd == 1.5

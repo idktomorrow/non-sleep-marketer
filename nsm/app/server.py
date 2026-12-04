@@ -79,7 +79,7 @@ from nsm.app.settings_form import (
     SettingsError,
     apply_settings_form,
     form_values,
-    parse_webhook_level,
+    form_webhook_level,
 )
 from nsm.config.presets import DEFAULT_PRESET, PresetError, PresetStore, check_name
 from nsm.config.presets import same as preset_same
@@ -895,7 +895,7 @@ def create_app(state: AppState) -> FastAPI:
         level: str | None = None
         if WEBHOOK_MARK in form:
             try:
-                level = parse_webhook_level(form)
+                level = form_webhook_level(form)
             except SettingsError:
                 raise HTTPException(400, WEBHOOK_LEVEL_ERROR) from None
         if url:

@@ -46,6 +46,17 @@ def parse_webhook_level(form: Any) -> str:
     return v
 
 
+def form_webhook_level(form: Any) -> str:
+    """표식(WEBHOOK_MARK)이 있는 폼의 알림 수준. webhook_level 칸이 없으면 업그레이드 전에 열어 둔
+    탭(C63·C64의 체크 둘)으로 보고 같은 뜻으로 바꾼다(C65 리뷰: 옛 탭의 저장이 400으로 막히지 않게).
+    꺼 둔 체크는 폼에 없으므로 "on"이 아닌 것은 꺼짐이다. 스키마의 옛 키 변환과 같은 규칙."""
+    if "webhook_level" not in form:
+        on = form.get("webhook_notifications") == "on"
+        info = form.get("webhook_info") == "on"
+        return ("info" if info else "warn") if on else "off"
+    return parse_webhook_level(form)
+
+
 class SettingsError(ValueError):
     """사람이 넣은 설정 값이 형식에 맞지 않음. 화면에 그대로 보여 준다."""
 
@@ -179,7 +190,7 @@ def apply_settings_form(cfg: AppConfig, form: dict[str, Any]) -> AppConfig:
         daily_cost_cap_usd=_number(form, "daily_cost_cap_usd", "하루 비용 상한", 0.1, COST_CAP_MAX),
         min_hours_between_posts=_number(form, "min_hours_between_posts", "게시 간격", 0, 24),
         desktop_notifications=form.get("desktop_notifications") == "on",
-        webhook_level=parse_webhook_level(form)
+        webhook_level=form_webhook_level(form)
         if WEBHOOK_MARK in form
         else cfg.settings.webhook_level,
         collect={

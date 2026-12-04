@@ -13,6 +13,8 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    TypeAdapter,
+    ValidationError,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -24,6 +26,15 @@ from nsm.domain.models import ActiveWindow, Brand, Persona, Platform
 WebhookLevel = Literal["off", "error", "warn", "info"]
 WEBHOOK_LEVEL_VALUES: tuple[str, ...] = get_args(WebhookLevel)
 OLD_WEBHOOK_KEYS = ("webhook_notifications", "webhook_info")  # C63·C64의 체크 둘
+
+
+def _old_switch(v: object) -> bool:
+    """옛 체크 값. 예전처럼 pydantic 규칙으로 읽는다(따옴표 친 "false"·"no"는 거짓, C65 리뷰).
+    그 규칙으로도 못 읽는 값만 bool()로 본다."""
+    try:
+        return TypeAdapter(bool).validate_python(v)
+    except ValidationError:
+        return bool(v)
 
 
 class _Model(BaseModel):
@@ -300,8 +311,8 @@ class Settings(_Model):
         if not isinstance(data, dict) or not any(k in data for k in OLD_WEBHOOK_KEYS):
             return data
         d = dict(data)
-        on = bool(d.pop("webhook_notifications", False))
-        info = bool(d.pop("webhook_info", False))
+        on = _old_switch(d.pop("webhook_notifications", False))
+        info = _old_switch(d.pop("webhook_info", False))
         if "webhook_level" not in d:
             d["webhook_level"] = ("info" if info else "warn") if on else "off"
         return d
