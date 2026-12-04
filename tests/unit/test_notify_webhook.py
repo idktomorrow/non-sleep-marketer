@@ -35,11 +35,10 @@ class FakePost:
         return FakeResp(self.status)
 
 
-def _notifier(post: FakePost, url: str | None = FAKE, enabled=True, info=False, **kw):
+def _notifier(post: FakePost, url: str | None = FAKE, level="warn", **kw):
     return WebhookNotifier(
         url=lambda: url,
-        enabled=lambda: enabled,
-        send_info=lambda: info,
+        level=lambda: level,
         post=post,
         background=False,
         **kw,
@@ -84,20 +83,20 @@ def test_invalid_webhook_urls(url: str) -> None:
 
 def test_disabled_or_missing_url_sends_nothing() -> None:
     post = FakePost()
-    _notifier(post, enabled=False).notify("게시 실패", "x", "error")
+    _notifier(post, level="off").notify("게시 실패", "x", "error")
     _notifier(post, url=None).notify("게시 실패", "x", "error")
     _notifier(post, url="").notify("게시 실패", "x", "error")
     assert post.calls == []
 
 
-def test_info_only_when_send_info() -> None:
+def test_info_only_at_info_level() -> None:
     post = FakePost()
     _notifier(post).notify("검토 대기 콘텐츠", "x", "info")
     assert post.calls == []
     _notifier(post).notify("비용 상한", "x", "warn")
     _notifier(post).notify("게시 실패", "x", "error")
     assert len(post.calls) == 2
-    _notifier(post, info=True).notify("검토 대기 콘텐츠", "x", "info")
+    _notifier(post, level="info").notify("검토 대기 콘텐츠", "x", "info")
     assert len(post.calls) == 3
 
 
@@ -210,8 +209,7 @@ def test_notify_does_not_read_url_on_caller_thread() -> None:
     post = FakePost()
     n = WebhookNotifier(
         url=lambda: (reads.append(1), FAKE)[1],
-        enabled=lambda: True,
-        send_info=lambda: False,
+        level=lambda: "warn",
         post=post,
         background=False,
     )
@@ -225,3 +223,37 @@ def test_send_test_ignores_switches() -> None:
     post = FakePost()
     assert send_test(lambda: FAKE, post=post) is True
     assert "논슬립 마케터 알림 테스트" in post.calls[0][1]["json"]["content"]
+
+
+# ---------------------------------------------------------------- 알림 수준(C65)
+
+LEVELS = ("error", "warn", "info")
+
+
+def _sent(level: str) -> list[str]:
+    """설정 수준 level에서 error·warn·info 알림을 하나씩 보내 실제로 간 알림 수준을 돌려준다."""
+    post = FakePost()
+    n = _notifier(post, level=level)
+    for lv in LEVELS:
+        n.notify("알림", f"lv={lv}", lv)
+    return [kw["json"]["content"].rsplit("lv=", 1)[1] for _, kw in post.calls]
+
+
+def test_level_off_sends_nothing() -> None:
+    assert _sent("off") == []
+
+
+def test_level_error_sends_only_errors() -> None:
+    assert _sent("error") == ["error"]
+
+
+def test_level_warn_skips_info() -> None:
+    assert _sent("warn") == ["error", "warn"]
+
+
+def test_level_info_sends_all() -> None:
+    assert _sent("info") == ["error", "warn", "info"]
+
+
+def test_unknown_level_sends_nothing() -> None:
+    assert _sent("loud") == []

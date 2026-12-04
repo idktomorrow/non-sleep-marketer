@@ -442,8 +442,7 @@ def run_forever() -> None:
         # 데스크톱 알림과 디스코드 웹훅(C63)에 같이 보낸다. 알림함 기록이 먼저인 순서는 그대로
         webhook = WebhookNotifier(
             url=lambda: secrets.get(WEBHOOK_SECRET),
-            enabled=lambda: ctx.config.settings.webhook_notifications,
-            send_info=lambda: ctx.config.settings.webhook_info,
+            level=lambda: ctx.config.settings.webhook_level,
         )
         ctx.notifier = RecordingNotifier(ctx.repo, FanoutNotifier(notifier, webhook))
         for w in config_warnings:  # 자동 시작이면 창이 안 보이므로 알림으로도 한 번(C62)
