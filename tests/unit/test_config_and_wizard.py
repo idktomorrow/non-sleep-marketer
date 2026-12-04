@@ -216,3 +216,65 @@ def test_entering_openai_key_offers_to_turn_on_images(nsm_home: Path) -> None:
     keep_all = ["<default>"] * 13 + ["", "sk-openai-test", ""]
     cfg = wizard(ScriptedIO(keep_all, [True, False, True, True, False]), MemorySecretStore())
     assert cfg.settings.image_generation == "off"  # 거절하면 꺼진 그대로
+
+
+# ---------------------------------------------------------------- 디스코드 알림 수준 변환(C65)
+
+
+def _settings_dict(**extra) -> dict:
+    from nsm.config.schema import Settings
+
+    return {**Settings().model_dump(exclude={"webhook_level"}), **extra}
+
+
+@pytest.mark.parametrize(
+    ("old", "level"),
+    [
+        ({"webhook_notifications": False}, "off"),  # ①
+        ({"webhook_notifications": False, "webhook_info": True}, "off"),
+        ({"webhook_notifications": True, "webhook_info": False}, "warn"),  # ②
+        ({"webhook_notifications": True}, "warn"),
+        ({"webhook_notifications": True, "webhook_info": True}, "info"),  # ③
+        ({"webhook_info": True}, "off"),
+    ],
+)
+def test_old_webhook_switches_become_level(old: dict, level: str) -> None:
+    from nsm.config.schema import Settings
+
+    s = Settings.model_validate(_settings_dict(**old))
+    assert s.webhook_level == level
+    dumped = s.model_dump()  # ⑥ 다시 쓰는 값에 옛 키가 없다
+    assert "webhook_notifications" not in dumped and "webhook_info" not in dumped
+
+
+def test_existing_webhook_level_wins_over_old_keys() -> None:  # ④
+    from nsm.config.schema import Settings
+
+    data = _settings_dict(webhook_notifications=True, webhook_info=True, webhook_level="error")
+    s = Settings.model_validate(data)
+    assert s.webhook_level == "error"
+    assert not {"webhook_notifications", "webhook_info"} & set(s.model_dump())
+
+
+def test_webhook_level_default_off() -> None:  # ⑤
+    from nsm.config.schema import Settings
+
+    assert Settings.model_validate(_settings_dict()).webhook_level == "off"
+
+
+def test_old_webhook_conversion_leaves_input_untouched() -> None:  # ⑥
+    from nsm.config.schema import Settings
+
+    data = _settings_dict(webhook_notifications=True, webhook_info=False)
+    before = dict(data)
+    Settings.model_validate(data)
+    assert data == before and "webhook_level" not in data
+
+
+def test_unknown_webhook_level_rejected() -> None:
+    from pydantic import ValidationError
+
+    from nsm.config.schema import Settings
+
+    with pytest.raises(ValidationError):
+        Settings.model_validate(_settings_dict(webhook_level="loud"))

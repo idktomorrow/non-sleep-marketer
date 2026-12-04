@@ -87,19 +87,20 @@ def _default_post(url: str, **kw: Any) -> Any:
     return httpx.post(url, **kw)
 
 
+_RANK = {"error": 0, "warn": 1, "info": 2}  # 알림 수준 순서(C65). 설정 수준 이하만 보낸다
+
+
 class WebhookNotifier:
     def __init__(
         self,
         url: Callable[[], str | None],
-        enabled: Callable[[], bool],
-        send_info: Callable[[], bool],
+        level: Callable[[], str],
         min_interval_s: float = 60.0,
         post: Callable[..., Any] | None = None,
         background: bool = True,
     ) -> None:
         self.url = url  # 매번 읽는다: 설정 화면에서 저장하면 바로 쓰인다
-        self.enabled = enabled
-        self.send_info = send_info
+        self.level = level  # 설정 webhook_level(C65). 매번 읽어 저장이 바로 반영된다
         self.min_interval_s = min_interval_s
         self.post = post or _default_post
         self.background = background
@@ -108,9 +109,11 @@ class WebhookNotifier:
 
     def notify(self, title: str, body: str, level: str) -> None:
         try:
-            if not self.enabled():
+            lv = self.level()
+            if lv == "off":
                 return
-            if level == "info" and not self.send_info():
+            # 모르는 수준(설정)은 보내지 않는 쪽으로, 모르는 알림 수준은 info로 본다
+            if _RANK.get(level, 2) > _RANK.get(lv, -1):
                 return
         except Exception as e:  # noqa: BLE001  설정 오류가 잡을 멈추면 안 된다
             log.warning("디스코드 알림 건너뜀(%s)", type(e).__name__)
@@ -154,7 +157,7 @@ class WebhookNotifier:
 
 
 def send_test(url: Callable[[], str | None], post: Callable[..., Any] | None = None) -> bool:
-    """설정 화면 "디스코드로 테스트 보내기": 켜기·정보 여부와 상관없이 지금 바로 보낸다."""
-    return WebhookNotifier(
-        url=url, enabled=lambda: True, send_info=lambda: True, post=post, background=False
-    ).send_now(*WEBHOOK_TEST_MESSAGE)
+    """설정 화면 "디스코드로 테스트 보내기": 알림 수준과 상관없이 지금 바로 보낸다."""
+    return WebhookNotifier(url=url, level=lambda: "info", post=post, background=False).send_now(
+        *WEBHOOK_TEST_MESSAGE
+    )

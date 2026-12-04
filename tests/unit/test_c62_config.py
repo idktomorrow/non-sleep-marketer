@@ -307,3 +307,21 @@ def test_whole_overwrite_keeps_backup_of_unreadable_file(tmp_path, app_config) -
     bak = p.with_suffix(".yaml.bak")
     assert bak.exists() and "고치는 중" in bak.read_text("utf-8")
     assert load_config(p) == app_config
+
+
+def test_merge_save_rewrites_old_webhook_keys(tmp_path, app_config) -> None:
+    """⑦ C65: 옛 체크 키가 남은 파일 위에 저장하면 webhook_level만 남는다(별도 이행 스크립트 없음)."""
+    p = tmp_path / "config.yaml"
+    raw = app_config.model_dump(mode="json", exclude_none=True)
+    raw["settings"].pop("webhook_level")
+    raw["settings"].update(webhook_notifications=True, webhook_info=False)  # 0.4.53까지의 파일
+    p.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    old = load_config(p)
+    assert old.settings.webhook_level == "warn"
+    new = old.model_copy(
+        update={"settings": old.settings.model_copy(update={"daily_cost_cap_usd": 1.25})}
+    )
+    merge_save(old, new, p)
+    on_disk = yaml.safe_load(p.read_text("utf-8"))["settings"]
+    assert on_disk["webhook_level"] == "warn"
+    assert "webhook_notifications" not in on_disk and "webhook_info" not in on_disk

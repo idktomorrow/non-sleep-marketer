@@ -73,15 +73,17 @@ from nsm.app.settings_form import (
     CATCH_UP_MARK,
     CHARACTER_NAMES,
     PERIODS,
-    WEBHOOK_FIELDS,
+    WEBHOOK_LEVEL_ERROR,
+    WEBHOOK_LEVELS,
     WEBHOOK_MARK,
     SettingsError,
     apply_settings_form,
     form_values,
+    parse_webhook_level,
 )
 from nsm.config.presets import DEFAULT_PRESET, PresetError, PresetStore, check_name
 from nsm.config.presets import same as preset_same
-from nsm.config.schema import AppConfig
+from nsm.config.schema import WEBHOOK_LEVEL_VALUES, AppConfig
 from nsm.config.secrets import WEBHOOK_SECRET, SecretStore
 from nsm.config.store import strict_problems
 from nsm.domain.models import GeneratedContent, Platform
@@ -245,6 +247,8 @@ def create_app(state: AppState) -> FastAPI:
     )
     templates.env.filters.update(KO_FILTERS)
     templates.env.globals["JOBS"] = JOB_LABELS
+    # 디스코드 알림 수준 선택지(C65): settings_discord.html은 HTMX로 따로 그려지므로 전역으로 둔다
+    templates.env.globals["WEBHOOK_LEVELS"] = WEBHOOK_LEVELS
 
     def tz() -> str:
         return state.get_config().settings.timezone
@@ -677,10 +681,6 @@ def create_app(state: AppState) -> FastAPI:
                         if CATCH_UP_MARK in form
                         else {}
                     ),
-                    # 디스코드 체크 칸도 끈 것은 폼에 없다(C63)
-                    **(
-                        {k: form.get(k, "") for k in WEBHOOK_FIELDS} if WEBHOOK_MARK in form else {}
-                    ),
                 },
                 error=str(e),
                 saved=False,
@@ -867,13 +867,13 @@ def create_app(state: AppState) -> FastAPI:
         request: Request, msg: str, present: bool, unsaved: dict[str, Any] | None = None
     ) -> Response:
         """HTMX면 디스코드 절 조각만, 아니면(자바스크립트 꺼짐·옛 폼) 설정 화면으로 되돌린다(C64).
-        조각에는 등록 여부만 싣고 주소는 싣지 않는다. `unsaved`(테스트·지우기 때 함께 온 체크 칸)가
-        있으면 저장하지 않은 체크 상태를 그대로 다시 그린다(C64 리뷰: 조각을 갈아 끼워도 안 지워지게)"""
+        조각에는 등록 여부만 싣고 주소는 싣지 않는다. `unsaved`(테스트·지우기 때 함께 온 알림 수준)가
+        있으면 저장하지 않은 선택을 그대로 다시 그린다(C64 리뷰: 조각을 갈아 끼워도 안 지워지게)"""
         if response_kind(request) != "htmx":
             return back(f"/settings?webhook={msg}#alerts")
         v = form_values(state.get_config())
-        if unsaved is not None and WEBHOOK_MARK in unsaved:
-            v.update({k: "on" if unsaved.get(k) == "on" else "" for k in WEBHOOK_FIELDS})
+        if unsaved:
+            v["webhook_level"] = unsaved["webhook_level"]
         return templates.TemplateResponse(
             request,
             "settings_discord.html",
@@ -882,65 +882,71 @@ def create_app(state: AppState) -> FastAPI:
 
     @app.post("/settings/webhook", dependencies=[Depends(check_csrf)])
     async def webhook_save(request: Request) -> Response:
-        """디스코드 절을 한 번에 저장(C64): 체크 칸 둘 + 주소(비우면 주소는 그대로).
+        """디스코드 절을 한 번에 저장(C64): 알림 수준(C65) + 주소(비우면 주소는 그대로).
         async: save_settings와 같은 이벤트 루프에서 get_config→set_config가 엇갈리지 않게.
         keyring 호출은 스레드풀로(이벤트 루프를 막지 않게, C64 리뷰)"""
         store = _secrets()
         form = await request.form()
         url = str(form.get("value", "")).strip()
+        # 둘 다 먼저 검사한다: 하나라도 틀리면 keyring도 설정도 바꾸지 않는다(C65)
+        if url and not is_discord_webhook(url):  # 주소는 오류 문구에도 싣지 않는다
+            raise HTTPException(400, "디스코드 웹훅 주소가 아닙니다")
+        # 수준은 표식이 있을 때만 바꾼다: 주소만 보내는 옛 폼(0.4.52 탭)이 켜 둔 알림을 끄지 않게(C64 리뷰)
+        level: str | None = None
+        if WEBHOOK_MARK in form:
+            try:
+                level = parse_webhook_level(form)
+            except SettingsError:
+                raise HTTPException(400, WEBHOOK_LEVEL_ERROR) from None
         if url:
-            if not is_discord_webhook(url):  # 주소는 오류 문구에도 싣지 않는다
-                raise HTTPException(400, "디스코드 웹훅 주소가 아닙니다")
             try:
                 await run_in_threadpool(store.set, WEBHOOK_SECRET, url)
-            except Exception as e:  # noqa: BLE001  keyring 백엔드 오류: 체크 칸도 저장하지 않는다
+            except Exception as e:  # noqa: BLE001  keyring 백엔드 오류: 알림 수준도 저장하지 않는다
                 log.warning("웹훅 주소 저장 실패(%s)", type(e).__name__)
                 present = bool(await run_in_threadpool(store.get, WEBHOOK_SECRET))
                 return _discord_panel(request, "save_error", present)
-        # 체크 칸은 표식이 있을 때만 바꾼다: 주소만 보내는 옛 폼(0.4.52 탭)이 켜 둔 알림을 끄지 않게(C64 리뷰)
-        if WEBHOOK_MARK in form:
+        if level is not None:
             new = state.get_config().model_copy(deep=True)
-            for k in WEBHOOK_FIELDS:
-                setattr(new.settings, k, form.get(k) == "on")
+            new.settings.webhook_level = level
             state.set_config(new)  # 바뀐 경로만 합쳐 쓴다(C62 merge_save)
         present = bool(url) or bool(await run_in_threadpool(store.get, WEBHOOK_SECRET))
-        on = state.get_config().settings.webhook_notifications
-        return _discord_panel(request, "saved_no_url" if on and not present else "saved", present)
+        lv = state.get_config().settings.webhook_level
+        msg = "saved_no_url" if lv != "off" and not present else "saved"
+        return _discord_panel(request, msg, present)
 
     @app.post("/settings/webhook/delete", dependencies=[Depends(check_csrf)])
     def webhook_delete(
         request: Request,
         webhook_section: str = Form(""),
-        webhook_notifications: str = Form(""),
-        webhook_info: str = Form(""),
+        webhook_level: str = Form(""),
     ) -> Response:
         store = _secrets()
         # keyring delete는 실패를 삼키므로 결과는 다시 읽어 본다(C63 리뷰)
         store.delete(WEBHOOK_SECRET)
         present = bool(store.get(WEBHOOK_SECRET))
-        unsaved = _unsaved(webhook_section, webhook_notifications, webhook_info)
+        unsaved = _unsaved(webhook_section, webhook_level)
         return _discord_panel(request, "delete_error" if present else "deleted", present, unsaved)
 
     @app.post("/settings/webhook/test", dependencies=[Depends(check_csrf)])
     def webhook_test(
         request: Request,
         webhook_section: str = Form(""),
-        webhook_notifications: str = Form(""),
-        webhook_info: str = Form(""),
+        webhook_level: str = Form(""),
     ) -> Response:
         # 동기 def: 스레드풀에서 돌아 전송(최대 10초)이 이벤트 루프를 막지 않는다
         store = _secrets()
-        unsaved = _unsaved(webhook_section, webhook_notifications, webhook_info)
+        unsaved = _unsaved(webhook_section, webhook_level)
         if not store.get(WEBHOOK_SECRET):
             return _discord_panel(request, "missing", False, unsaved)
         send = state.webhook_test or (lambda: send_test(lambda: store.get(WEBHOOK_SECRET)))
         return _discord_panel(request, "ok" if send() else "fail", True, unsaved)
 
-    def _unsaved(section: str, notifications: str, info: str) -> dict[str, Any] | None:
-        """테스트·지우기 폼이 함께 실어 온 체크 칸(hx-include). 저장하지 않고 다시 그리기에만 쓴다."""
-        if not section:
+    def _unsaved(section: str, level: str) -> dict[str, Any] | None:
+        """테스트·지우기 폼이 함께 실어 온 알림 수준(hx-include). 저장하지 않고 다시 그리기에만 쓴다.
+        표식이 없거나 네 값 중 하나가 아니면 저장된 값대로 그린다."""
+        if not section or level not in WEBHOOK_LEVEL_VALUES:
             return None
-        return {WEBHOOK_MARK: section, "webhook_notifications": notifications, "webhook_info": info}
+        return {WEBHOOK_MARK: section, "webhook_level": level}
 
     # ------------------------------------------------------------------ 검토 대기열
 

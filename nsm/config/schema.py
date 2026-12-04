@@ -20,6 +20,11 @@ from pydantic import (
 
 from nsm.domain.models import ActiveWindow, Brand, Persona, Platform
 
+# 디스코드로 보낼 알림 수준(C65). 화면 문구는 app/settings_form.WEBHOOK_LEVELS
+WebhookLevel = Literal["off", "error", "warn", "info"]
+WEBHOOK_LEVEL_VALUES: tuple[str, ...] = get_args(WebhookLevel)
+OLD_WEBHOOK_KEYS = ("webhook_notifications", "webhook_info")  # C63·C64의 체크 둘
+
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -288,6 +293,21 @@ class Settings(_Model):
 
     @model_validator(mode="before")
     @classmethod
+    def _old_webhook_switches(cls, data: Any) -> Any:
+        """C63·C64의 체크 둘(webhook_notifications·webhook_info) → webhook_level(C65).
+        extra=forbid라 옛 키를 남기면 읽기가 실패하므로 꼭 지운다. 호출자 dict는 바꾸지 않는다.
+        파일의 옛 키는 다음 대시보드 저장(merge_save가 통째로 다시 씀) 때 새 키로 바뀐다."""
+        if not isinstance(data, dict) or not any(k in data for k in OLD_WEBHOOK_KEYS):
+            return data
+        d = dict(data)
+        on = bool(d.pop("webhook_notifications", False))
+        info = bool(d.pop("webhook_info", False))
+        if "webhook_level" not in d:
+            d["webhook_level"] = ("info" if info else "warn") if on else "off"
+        return d
+
+    @model_validator(mode="before")
+    @classmethod
     def _offer_new_catch_up_jobs(cls, data: Any) -> Any:
         if not isinstance(data, dict) or "catch_up_offered" in data or "catch_up_jobs" not in data:
             return data
@@ -316,9 +336,10 @@ class Settings(_Model):
     # 상태 확인(health)이 일시적 오류로 연속 몇 번 실패하면 자동 게시·답글을 멈출지(E4, ADR 0054 개정). 로그인 풀림은 바로 멈춘다
     health_pause_after_failures: int = Field(default=2, ge=1, le=10)
     desktop_notifications: bool = True  # Windows 알림. 꺼도 대시보드 안 표시와 로그는 그대로
-    # 디스코드 웹훅(C63, ADR 0083). 주소는 keyring(WEBHOOK_SECRET). 기본 꺼짐, 켜면 경고·오류만
-    webhook_notifications: bool = False
-    webhook_info: bool = False  # 정보 알림(검토 대기·지금 실행 완료)도 보내기
+    # 디스코드 웹훅(C63, ADR 0083 개정 1). 주소는 keyring(WEBHOOK_SECRET). 보낼 알림 수준(C65):
+    # off=안 보냄, error=오류만, warn=경고와 오류(권장), info=정보까지 전부(검토 대기·"지금 실행" 완료도
+    # 와서 하루 몇 번 울릴 수 있음, 디버깅용)
+    webhook_level: WebhookLevel = "off"
     # auto: Gemini 키 → gemini(무료 구간), Anthropic 키 → claude, 둘 다 없으면 keyword (ADR 0048)
     classifier: Literal["auto", "gemini", "claude", "keyword"] = "auto"
     # off(기본): AI 배경을 만들지 않고 코드로 그린 배경만(유료라서 꺼 둠, ADR 0036).
