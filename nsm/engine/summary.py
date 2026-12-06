@@ -32,6 +32,8 @@ def _collect(c: dict[str, Any]) -> list[str]:
         parts.append(f"제외어가 든 글 {_n(c, 'excluded_word')}개 뺌")
     if _n(c, "bodies"):
         parts.append(f"원문 {_n(c, 'bodies')}개 읽음")
+    if c.get("stopped_note"):  # C66 끄는 중 멈춤: "끄는 중이라 멈춤(원문 읽기, 남은 글 3개)"
+        parts.append(str(c["stopped_note"]))
     return parts
 
 

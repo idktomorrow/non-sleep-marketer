@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import random
 import re
+import threading
 import time
 from collections.abc import Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -34,7 +35,10 @@ def url_hash(url: str) -> str:
 
 
 class Pacer:
-    """요청 사이에 무작위 지연을 둔다. 테스트에서는 sleep을 바꿔 끼운다."""
+    """요청 사이에 무작위 지연을 둔다. 테스트에서는 sleep을 바꿔 끼운다.
+
+    stop_event(C66): 프로그램을 끄는 중 표시(runtime의 stopping). 켜져 있으면 기다리지 않고, 기다리는 중에
+    켜지면 바로 깨어난다(가짜 sleep을 넣은 테스트는 그 sleep을 그대로 쓴다)."""
 
     def __init__(
         self,
@@ -42,17 +46,28 @@ class Pacer:
         max_s: float,
         sleep: Callable[[float], None] = time.sleep,
         rng: random.Random | None = None,
+        stop_event: threading.Event | None = None,
     ) -> None:
         self.min_s, self.max_s = min_s, max_s
         self.sleep = sleep
         self.rng = rng or random.Random()
+        self.stop_event = stop_event
         self._first = True
+
+    def is_stopping(self) -> bool:
+        return self.stop_event is not None and self.stop_event.is_set()
 
     def wait(self) -> None:
         if self._first:
             self._first = False
             return
-        self.sleep(self.rng.uniform(self.min_s, self.max_s))
+        if self.is_stopping():
+            return
+        delay = self.rng.uniform(self.min_s, self.max_s)
+        if self.stop_event is not None and self.sleep is time.sleep:
+            self.stop_event.wait(delay)  # Ctrl+C 순간 0초 만에 깨어난다
+        else:
+            self.sleep(delay)
 
 
 # 화면 낭독기용 안내 문구(링크·본문에 섞여 들어온다)

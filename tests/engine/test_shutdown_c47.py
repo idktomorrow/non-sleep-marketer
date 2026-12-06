@@ -262,3 +262,146 @@ def test_unknown_job_while_shutting_down_still_raises(ctx) -> None:
     with pytest.raises(KeyError):
         JobScheduler(lambda: ctx, set())._run("bogus")
     assert ctx.repo.recent_runs(5) == []
+
+
+# ------------------------------------------------------------------ C66 수집 중단
+
+
+def _collect_ctx(ctx, sources, relevant: bool = True):
+    from nsm.domain.models import Classification
+    from tests.fakes import FakeClassifier
+
+    ctx.sources = sources
+    label = "relevant" if relevant else "irrelevant"
+    ctx.relevance_classifier = FakeClassifier(default=Classification(label=label, confidence=0.9))
+    ctx.topic_classifier = FakeClassifier()
+    ctx.classifier_name = "fake"
+    return ctx
+
+
+def test_collect_stops_between_sources(ctx, monkeypatch) -> None:  # ⑫
+    from tests.fakes import FakeSource, load_source_items
+
+    items = [i for i in load_source_items() if i.source == "naver"]
+    stopping = {"v": False}
+
+    class First(FakeSource):
+        def collect(self, topics, limit):
+            stopping["v"] = True  # 첫 소스 도중 Ctrl+C
+            return super().collect(topics, limit)
+
+    first, second = First("naver", items), FakeSource("second", [])
+    _collect_ctx(ctx, [first, second])
+    ctx.shutting_down = lambda: stopping["v"]
+    r = run_job("collect", ctx)
+    assert second.calls == []  # 두 번째 소스는 부르지 않았다
+    assert r.interrupted and r.ok is False
+    assert ctx.relevance_classifier.calls == []  # 분류는 다음 수집(따라잡기)에서
+    assert ctx.repo.unclassified_items()  # 모은 자료는 저장됐다
+    row = ctx.repo.recent_runs(1)[0]
+    assert row["ok"] is False and row["message"].startswith(INTERRUPTED_PREFIX)
+    assert "끄는 중이라 멈춤" in row["message"]
+    assert not ctx.notifier.calls
+
+
+def _body_labels(ctx) -> dict[str, str]:
+    rows = ctx.repo.db.execute("SELECT target_id, label FROM classifications WHERE kind = 'body'")
+    return {r[0]: r[1] for r in rows}
+
+
+def test_fetch_bodies_stops_and_does_not_mark_failed(ctx) -> None:  # ⑬
+    from nsm.engine.collect import _fetch_bodies
+    from tests.fakes import load_source_items
+
+    items = [i for i in load_source_items() if i.source == "naver"][:3]
+    assert len(items) == 3
+    for i in items:
+        ctx.repo.insert_source_item(i)
+    stopping = {"v": False}
+    read: list[str] = []
+
+    class Src:
+        name = "naver"
+
+        def collect(self, topics, limit):
+            return []
+
+        def fetch_body(self, url):
+            read.append(url)
+            stopping["v"] = True  # 읽는 도중 끊김: 브라우저가 죽어 None
+            return None
+
+    _collect_ctx(ctx, [Src()])
+    ctx.shutting_down = lambda: stopping["v"]
+    r = JobResult("collect")
+    assert _fetch_bodies(ctx, r, items=items) == 0
+    assert read == [items[0].url]  # 남은 글은 열지 않았다
+    assert _body_labels(ctx) == {}  # "failed"로 닫지 않아 다음 수집에서 다시 읽는다
+    assert r.interrupted and r.ok is False
+
+
+def test_driver_unavailable_without_shutdown_moves_to_next_source(ctx) -> None:  # ⑭
+    from nsm.adapters.drivers.base import DriverUnavailableError
+    from tests.fakes import FakeSource, load_source_items
+
+    class Dead:
+        name = "naver"
+
+        def collect(self, topics, limit):
+            raise DriverUnavailableError("브라우저가 끊겼습니다")
+
+    nxt = FakeSource("google_news", load_source_items()[:2])
+    _collect_ctx(ctx, [Dead(), nxt])
+    r = run_job("collect", ctx)
+    assert nxt.calls and not r.interrupted
+    assert any("브라우저가 끊겼습니다" in e for e in r.errors)
+
+
+def test_driver_unavailable_while_shutting_down_is_interruption(ctx) -> None:
+    from nsm.adapters.drivers.base import DriverUnavailableError
+    from tests.fakes import FakeSource
+
+    stopping = {"v": False}
+
+    class Dead:
+        name = "naver"
+
+        def collect(self, topics, limit):
+            stopping["v"] = True
+            raise DriverUnavailableError("브라우저가 끊겼습니다")
+
+    nxt = FakeSource("google_news", [])
+    _collect_ctx(ctx, [Dead(), nxt])
+    ctx.shutting_down = lambda: stopping["v"]
+    r = run_job("collect", ctx)
+    assert nxt.calls == [] and r.interrupted and r.ok is False and r.errors == []
+    assert ctx.repo.recent_runs(1)[0]["message"].startswith(INTERRUPTED_PREFIX)
+    assert not ctx.notifier.calls
+
+
+def test_collect_stops_before_classifying_when_shutting_down_mid_classify(ctx) -> None:
+    """관련성 묶음이 실패해 한 건씩 묻는 중에 끄면 남은 자료는 닫지 않고 다음 수집에 남긴다."""
+    from nsm.domain.models import Classification
+    from tests.fakes import FakeSource, load_source_items
+
+    items = [i for i in load_source_items() if i.source == "naver"][:3]
+    stopping = {"v": False}
+
+    class Flaky:
+        name = "fake"
+        calls = 0
+
+        def classify_many(self, texts, labels, instruction):
+            raise RuntimeError("묶음 실패")
+
+        def classify(self, text, labels, instruction):
+            Flaky.calls += 1
+            stopping["v"] = True
+            return Classification(label="relevant", confidence=0.9)
+
+    _collect_ctx(ctx, [FakeSource("naver", items)])
+    ctx.relevance_classifier = Flaky()
+    ctx.shutting_down = lambda: stopping["v"]
+    r = run_job("collect", ctx)
+    assert Flaky.calls == 1 and r.interrupted and r.ok is False
+    assert len(ctx.repo.unclassified_items()) == len(items) - 1  # 묻지 않은 자료는 그대로

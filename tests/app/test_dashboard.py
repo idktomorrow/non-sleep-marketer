@@ -929,3 +929,19 @@ def test_main_settings_from_pre_c64_page_saves_with_checkboxes(hook_env) -> None
     assert _post(hook_env, "/settings", **form).status_code == 303
     s = hook_env["holder"]["cfg"].settings
     assert s.webhook_level == "warn" and s.daily_cost_cap_usd == 1.5
+
+
+def test_run_now_interrupted_job_does_not_notify(env) -> None:
+    """끄는 중 멈춘 "지금 실행"(C66)은 실패 알림을 보내지 않는다. 끝까지 돈 잡은 그대로 알린다."""
+    from nsm.engine.context import JobResult
+
+    sent: list[tuple[str, str]] = []
+    env["state"].notify = lambda t, b, lv: sent.append((t, lv))
+    env["state"].run_job_now = lambda name: _run_now(
+        lambda: JobResult(name, ok=False, interrupted=True)
+    )
+    _post(env, "/jobs/collect/run")
+    assert sent == [] and env["state"].manual_runs[-1].ok is False
+    env["state"].run_job_now = lambda name: _run_now(lambda: JobResult(name, ok=False))
+    _post(env, "/jobs/publish/run")
+    assert sent and sent[-1][1] == "warn"
