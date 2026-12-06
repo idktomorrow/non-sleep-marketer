@@ -405,3 +405,34 @@ def test_collect_stops_before_classifying_when_shutting_down_mid_classify(ctx) -
     r = run_job("collect", ctx)
     assert Flaky.calls == 1 and r.interrupted and r.ok is False
     assert len(ctx.repo.unclassified_items()) == len(items) - 1  # 묻지 않은 자료는 그대로
+
+
+def test_real_classify_failures_still_closed_when_interrupted_later(ctx) -> None:
+    """끄기 전에 진짜로 실패한 자료는 관련성 0으로 닫고, 묻지 않은 자료만 남긴다(C66 리뷰)."""
+    from nsm.domain.models import Classification
+    from tests.fakes import FakeSource, load_source_items
+
+    items = [i for i in load_source_items() if i.source == "naver"][:3]
+    stopping = {"v": False}
+
+    class Flaky:
+        name = "fake"
+        calls = 0
+
+        def classify_many(self, texts, labels, instruction):
+            raise RuntimeError("묶음 실패")
+
+        def classify(self, text, labels, instruction):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                raise RuntimeError("한 건 실패")  # 진짜 실패
+            stopping["v"] = True
+            return Classification(label="relevant", confidence=0.9)
+
+    _collect_ctx(ctx, [FakeSource("naver", items)])
+    ctx.relevance_classifier = Flaky()
+    ctx.shutting_down = lambda: stopping["v"]
+    r = run_job("collect", ctx)
+    assert r.interrupted and Flaky.calls == 2
+    # 실패 1건은 닫힘, 분류 1건은 기록, 묻지 않은 1건만 남음
+    assert len(ctx.repo.unclassified_items()) == 1

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nsm.adapters.drivers.base import DriverUnavailableError, Link
+from nsm.adapters.drivers.base import DriverDisconnectedError, DriverUnavailableError, Link
 from nsm.pw_launch import spawn_ignoring_ctrl_c
 
 # 드라이버(node)·브라우저가 죽었을 때 Playwright가 내는 문구(C66). 2026-11-27 운영 로그:
@@ -92,7 +92,7 @@ class PlaywrightDriver:
                 raise
             self._dead = True
             self.close()
-            raise DriverUnavailableError("브라우저가 끊겼습니다") from e
+            raise DriverDisconnectedError("브라우저가 끊겼습니다") from e
 
     def goto(self, url: str) -> None:
         self._call(lambda page: page.goto(url, wait_until="domcontentloaded"))

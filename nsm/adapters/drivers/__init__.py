@@ -5,7 +5,12 @@ import os
 import shutil
 from pathlib import Path
 
-from nsm.adapters.drivers.base import BrowserDriver, DriverUnavailableError, Link
+from nsm.adapters.drivers.base import (
+    BrowserDriver,
+    DriverDisconnectedError,
+    DriverUnavailableError,
+    Link,
+)
 
 log = logging.getLogger(__name__)
 
@@ -38,4 +43,11 @@ def make_driver(kind: str, profile_dir: Path, headless: bool) -> BrowserDriver:
     raise DriverUnavailableError(f"알 수 없는 드라이버: {kind}")
 
 
-__all__ = ["BrowserDriver", "DriverUnavailableError", "Link", "find_aside_cli", "make_driver"]
+__all__ = [
+    "BrowserDriver",
+    "DriverDisconnectedError",
+    "DriverUnavailableError",
+    "Link",
+    "find_aside_cli",
+    "make_driver",
+]

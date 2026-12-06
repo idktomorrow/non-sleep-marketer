@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable
 from urllib.parse import quote, urlsplit
 
-from nsm.adapters.drivers.base import BrowserDriver, DriverUnavailableError, Link
+from nsm.adapters.drivers.base import BrowserDriver, DriverDisconnectedError, Link
 from nsm.adapters.sources.common import A11Y_NOISE, Pacer, clean_text, normalize_url, url_hash
 from nsm.domain.clock import new_id
 from nsm.domain.models import SourceItem
@@ -144,8 +144,12 @@ class NaverSearchSource:
                 try:
                     self.driver.goto(url_t.format(q=quote(topic), recent=self.recent))
                     links = self.driver.links()
-                except DriverUnavailableError:
-                    raise  # 브라우저가 끊김(C66): 남은 검색어도 못 읽으니 수집 잡이 판단한다
+                except DriverDisconnectedError as e:
+                    # 브라우저가 끊김(C66): 끄는 중이면 모은 것만 돌려주고, 아니면 다음 화면에서 다시 띄운다
+                    if self._stopping():
+                        return items
+                    log.warning("네이버 %s 검색 실패(%s): %s", tab, topic, e)
+                    continue
                 except Exception as e:  # noqa: BLE001
                     log.warning("네이버 %s 검색 실패(%s): %s", tab, topic, e)
                     continue
@@ -202,8 +206,11 @@ class CommunitySource:
             try:
                 self.driver.goto(self.search_url.replace("{query}", quote(topic)))
                 links = self.driver.links()
-            except DriverUnavailableError:
-                raise  # 브라우저가 끊김(C66)
+            except DriverDisconnectedError as e:
+                if self._stopping():  # 끄는 중 끊김(C66): 모은 것만 돌려준다
+                    break
+                log.warning("%s 검색 실패(%s): %s", self.name, topic, e)
+                continue
             except Exception as e:  # noqa: BLE001
                 log.warning("%s 검색 실패(%s): %s", self.name, topic, e)
                 continue

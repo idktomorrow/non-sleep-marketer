@@ -202,3 +202,43 @@ def test_renderer_ensure_browser_uses_helper_and_no_sigint() -> None:
     src = inspect.getsource(HtmlCardRenderer._ensure_browser)
     assert "spawn_ignoring_ctrl_c" in src and "handle_sigint=False" in src
     assert "sync_playwright().start()" in src
+
+
+def test_disconnect_is_a_driver_unavailable_subclass(tmp_path) -> None:
+    from nsm.adapters.drivers.base import DriverDisconnectedError
+
+    d, _, _ = _driver(tmp_path, Exception("Connection closed while reading from the driver"))
+    with pytest.raises(DriverDisconnectedError):
+        d.goto("https://example.com")
+    assert issubclass(DriverDisconnectedError, DriverUnavailableError)
+
+
+def test_renderer_launch_failure_stops_driver(monkeypatch) -> None:
+    """카드 렌더러가 브라우저를 못 띄우면 드라이버를 남기지 않는다(C66 리뷰)."""
+    import sys
+    import types
+
+    from nsm.render import html_renderer
+
+    stopped: list[int] = []
+
+    class Chromium:
+        def launch(self, **kw):
+            assert kw["handle_sigint"] is False
+            raise RuntimeError("Executable doesn't exist")
+
+    class Pw:
+        chromium = Chromium()
+
+        def stop(self):
+            stopped.append(1)
+
+    fake = types.ModuleType("playwright.sync_api")
+    fake.sync_playwright = lambda: types.SimpleNamespace(start=lambda: Pw())  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake)
+    monkeypatch.setattr(pw_launch.sys, "platform", "linux")
+    r = html_renderer.HtmlCardRenderer.__new__(html_renderer.HtmlCardRenderer)
+    r._pw = r._browser = None
+    with pytest.raises(RuntimeError):
+        r._ensure_browser()
+    assert stopped == [1] and r._pw is None and r._browser is None

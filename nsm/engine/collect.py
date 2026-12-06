@@ -13,6 +13,8 @@ from nsm.engine.context import JobContext, JobResult, is_interrupted
 log = logging.getLogger(__name__)
 
 RELEVANCE_LABELS = ["relevant", "irrelevant"]
+# 끄는 중이라 묻지 않은 자료(C66 리뷰): 진짜 실패(None)는 관련성 0으로 닫고, 이것은 다음 수집에 남긴다
+_NOT_ASKED = object()
 FACTS_LABELS = ["has_facts", "no_facts"]
 FACTS_INSTRUCTION = (
     "이 글에 SNS 정보 카드에 쓸 수 있는 구체적 사실(날짜, 가격, 수량, 장소·판매처 이름, 상품·행사 이름, "
@@ -114,9 +116,8 @@ def run_collect(ctx: JobContext) -> JobResult:
     if not result.interrupted:
         result.counts["facts_judged"] = _judge_facts(ctx, result)
     if result.interrupted:
-        result.ok = (
-            False  # 아래 성공 판정이 "중단"을 덮지 않게(runner는 ok=False일 때만 중단을 붙인다)
-        )
+        # 아래 성공 판정이 "중단"을 덮지 않게(runner는 ok=False일 때만 중단을 붙인다)
+        result.ok = False
         return result
     result.ok = not result.errors or new > 0 or classified > 0
     return result
@@ -150,7 +151,7 @@ def _classify_pending(ctx: JobContext, result: JobResult) -> tuple[int, int]:
         # 분류하지 않은 자료는 그대로 두면 다음 수집이 이어서 분류한다
         return 0, result.counts.get("excluded_genre", 0)
     try:
-        rel: list[Classification | None] = list(
+        rel: list[Classification | object | None] = list(
             ctx.relevance_classifier.classify_many(texts, RELEVANCE_LABELS, instruction)
         )
     except Exception as e:  # noqa: BLE001  일괄 실패 → 한 건씩 다시 시도
@@ -158,7 +159,7 @@ def _classify_pending(ctx: JobContext, result: JobResult) -> tuple[int, int]:
         rel = []
         for text in texts:
             if _stop(ctx, result, "관련성 분류 중"):
-                rel.append(None)
+                rel.append(_NOT_ASKED)
                 continue
             try:
                 rel.append(ctx.relevance_classifier.classify(text, RELEVANCE_LABELS, instruction))
@@ -168,7 +169,7 @@ def _classify_pending(ctx: JobContext, result: JobResult) -> tuple[int, int]:
 
     relevant = 0
     for item, c in zip(pending, rel, strict=True):
-        if c is None and result.interrupted:
+        if c is _NOT_ASKED:
             continue  # 끄는 중이라 묻지 않은 자료: 닫지 않고 다음 수집에 다시(C66)
         if c is None:
             # 같은 항목이 매 실행마다 실패하며 비용만 쓰지 않도록 관련성 0으로 닫는다
