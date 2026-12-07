@@ -780,6 +780,9 @@ def create_app(state: AppState) -> FastAPI:
         err = fut.exception()
         run.ok = err is None and bool(getattr(fut.result(), "ok", True))
         run.text = f"{type(err).__name__}: {err}"[:300] if err else result_text(fut.result())
+        # 끄는 중 멈춘 잡(C66)은 실패가 아니라 중단: 알리지 않는다(실행 기록에 "중단"으로 남음)
+        if err is None and getattr(fut.result(), "interrupted", False):
+            return
         if state.notify:
             state.notify(
                 f"{label} {'완료' if run.ok else '실패'}", run.text, "info" if run.ok else "warn"

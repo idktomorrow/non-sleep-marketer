@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from urllib.parse import quote, urlsplit
 
-from nsm.adapters.drivers.base import BrowserDriver, Link
+from nsm.adapters.drivers.base import BrowserDriver, DriverDisconnectedError, Link
 from nsm.adapters.sources.common import A11Y_NOISE, Pacer, clean_text, normalize_url, url_hash
 from nsm.domain.clock import new_id
 from nsm.domain.models import SourceItem
@@ -115,11 +116,13 @@ class NaverSearchSource:
         pacer: Pacer,
         tabs: tuple[str, ...] = ("blog", "news"),
         recent: str = "1w",
+        stop: Callable[[], bool] = lambda: False,
     ) -> None:
         self.driver = driver
         self.clock = clock
         self.pacer = pacer
         self.tabs = tabs
+        self.stop = stop  # 끄는 중(C66): 다음 검색 화면으로 넘어가지 않고 모은 것만 돌려준다
         self.recent = RECENT_PARAMS.get(recent, RECENT_PARAMS["1w"])
 
     def collect(self, topics: list[str], limit: int) -> list[SourceItem]:
@@ -127,14 +130,26 @@ class NaverSearchSource:
         seen: set[str] = set()
         per_query = max(1, limit // max(1, len(topics) * len(self.tabs)))
         for topic in topics:
+            if self._stopping():
+                break
             for tab in self.tabs:
                 if len(items) >= limit:
                     return items
+                if self._stopping():
+                    return items
                 url_t, pattern = NAVER_TABS[tab]
                 self.pacer.wait()
+                if self._stopping():
+                    return items
                 try:
                     self.driver.goto(url_t.format(q=quote(topic), recent=self.recent))
                     links = self.driver.links()
+                except DriverDisconnectedError as e:
+                    # 브라우저가 끊김(C66): 끄는 중이면 모은 것만 돌려주고, 아니면 다음 화면에서 다시 띄운다
+                    if self._stopping():
+                        return items
+                    log.warning("네이버 %s 검색 실패(%s): %s", tab, topic, e)
+                    continue
                 except Exception as e:  # noqa: BLE001
                     log.warning("네이버 %s 검색 실패(%s): %s", tab, topic, e)
                     continue
@@ -143,14 +158,26 @@ class NaverSearchSource:
                 )
         return items
 
+    def _stopping(self) -> bool:
+        return self.stop() or self.pacer.is_stopping()
+
     def fetch_body(self, url: str) -> str | None:
+        if self._stopping():  # 끄는 중이면 브라우저를 열지 않는다(C66)
+            return None
         return fetch_article(self.driver, self.pacer, url)
 
 
 class CommunitySource:
     """설정의 검색 URL 템플릿({query} 자리표시자)으로 커뮤니티 검색 결과를 읽는다."""
 
-    def __init__(self, search_url: str, driver: BrowserDriver, clock: Clock, pacer: Pacer) -> None:
+    def __init__(
+        self,
+        search_url: str,
+        driver: BrowserDriver,
+        clock: Clock,
+        pacer: Pacer,
+        stop: Callable[[], bool] = lambda: False,
+    ) -> None:
         if "{query}" not in search_url:
             raise ValueError("커뮤니티 검색 URL에는 {query} 자리표시자가 필요합니다")
         self.search_url = search_url
@@ -161,18 +188,29 @@ class CommunitySource:
         self.driver = driver
         self.clock = clock
         self.pacer = pacer
+        self.stop = stop  # 끄는 중(C66)
+
+    def _stopping(self) -> bool:
+        return self.stop() or self.pacer.is_stopping()
 
     def collect(self, topics: list[str], limit: int) -> list[SourceItem]:
         items: list[SourceItem] = []
         seen: set[str] = set()
         per_topic = max(1, limit // max(1, len(topics)))
         for topic in topics:
-            if len(items) >= limit:
+            if len(items) >= limit or self._stopping():
                 break
             self.pacer.wait()
+            if self._stopping():
+                break
             try:
                 self.driver.goto(self.search_url.replace("{query}", quote(topic)))
                 links = self.driver.links()
+            except DriverDisconnectedError as e:
+                if self._stopping():  # 끄는 중 끊김(C66): 모은 것만 돌려준다
+                    break
+                log.warning("%s 검색 실패(%s): %s", self.name, topic, e)
+                continue
             except Exception as e:  # noqa: BLE001
                 log.warning("%s 검색 실패(%s): %s", self.name, topic, e)
                 continue
@@ -187,4 +225,6 @@ class CommunitySource:
         return items
 
     def fetch_body(self, url: str) -> str | None:
+        if self._stopping():
+            return None
         return fetch_article(self.driver, self.pacer, url)

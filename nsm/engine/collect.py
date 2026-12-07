@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import logging
 
+from nsm.adapters.drivers.base import DriverUnavailableError
 from nsm.domain.models import Classification, SourceItem
 from nsm.domain.policy import should_act
 from nsm.domain.quality import excluded_genre
-from nsm.engine.context import JobContext, JobResult
+from nsm.engine.context import JobContext, JobResult, is_interrupted
 
 log = logging.getLogger(__name__)
 
 RELEVANCE_LABELS = ["relevant", "irrelevant"]
+# 끄는 중이라 묻지 않은 자료(C66 리뷰): 진짜 실패(None)는 관련성 0으로 닫고, 이것은 다음 수집에 남긴다
+_NOT_ASKED = object()
 FACTS_LABELS = ["has_facts", "no_facts"]
 FACTS_INSTRUCTION = (
     "이 글에 SNS 정보 카드에 쓸 수 있는 구체적 사실(날짜, 가격, 수량, 장소·판매처 이름, 상품·행사 이름, "
@@ -47,6 +50,23 @@ def topic_instruction(ctx: JobContext) -> str:
     return "이 자료가 다루는 주제로 가장 가까운 것을 하나 고르라."
 
 
+def _stop(ctx: JobContext, result: JobResult, where: str) -> bool:
+    """끄는 중이면(C66) 여기서 멈추고 "중단"으로 남긴다. 지표 읽기(C47)와 같은 규칙: ok=False·interrupted라
+    runner가 실행 기록에 "중단"을 붙이고 알림을 보내지 않으며, 다음 따라잡기가 이어서 한다."""
+    if not is_interrupted(ctx):
+        return False
+    if not result.interrupted:
+        log.info("collect: 끄는 중이라 수집을 멈춤(%s)", where)
+        result.interrupted = True
+        result.counts["stopped_note"] = f"끄는 중이라 멈춤({where})"
+    result.ok = False
+    return True
+
+
+def _name(source: object) -> str:
+    return str(getattr(source, "name", source))
+
+
 def run_collect(ctx: JobContext) -> JobResult:
     result = JobResult("collect")
     ok, why = should_act(ctx.clock.now(), ctx.config.persona, ctx.tz)
@@ -58,12 +78,21 @@ def run_collect(ctx: JobContext) -> JobResult:
     topics = ctx.config.persona.topics
     words = s.collect.exclude_words
     new = dup = excluded = 0
-    for source in ctx.sources:
+    sources = list(ctx.sources)
+    for i, source in enumerate(sources):
+        if _stop(ctx, result, f"자료 모으기, 남은 소스 {len(sources) - i}곳"):
+            break
         try:
             items = source.collect(topics, s.collect.per_source_limit)
+        except DriverUnavailableError as e:
+            if _stop(ctx, result, f"자료 모으기, {_name(source)}에서 브라우저 끊김"):
+                break  # 끄는 순간 끊긴 브라우저: 오류가 아니라 중단
+            log.warning("소스 %s 수집 실패: %s", _name(source), e)
+            result.errors.append(f"{_name(source)}: {e}")
+            continue
         except Exception as e:  # noqa: BLE001  소스 하나가 실패해도 나머지는 계속
-            log.warning("소스 %s 수집 실패: %s", getattr(source, "name", source), e)
-            result.errors.append(f"{getattr(source, 'name', source)}: {e}")
+            log.warning("소스 %s 수집 실패: %s", _name(source), e)
+            result.errors.append(f"{_name(source)}: {e}")
             continue
         for item in items:
             if excluded_word(item, words):
@@ -76,11 +105,20 @@ def run_collect(ctx: JobContext) -> JobResult:
     result.counts.update(new=new, duplicate=dup)
     if excluded:
         result.counts["excluded_word"] = excluded
+    # 모은 자료는 저장했다. 끄는 중이면 분류·원문 읽기는 다음 수집(따라잡기)에서
+    if _stop(ctx, result, "자료 모으기 뒤"):
+        return result
 
     relevant, classified = _classify_pending(ctx, result)
     result.counts.update(classified=classified, relevant=relevant)
-    result.counts["bodies"] = _fetch_bodies(ctx, result)
-    result.counts["facts_judged"] = _judge_facts(ctx, result)
+    if not result.interrupted:
+        result.counts["bodies"] = _fetch_bodies(ctx, result)
+    if not result.interrupted:
+        result.counts["facts_judged"] = _judge_facts(ctx, result)
+    if result.interrupted:
+        # 아래 성공 판정이 "중단"을 덮지 않게(runner는 ok=False일 때만 중단을 붙인다)
+        result.ok = False
+        return result
     result.ok = not result.errors or new > 0 or classified > 0
     return result
 
@@ -109,14 +147,20 @@ def _classify_pending(ctx: JobContext, result: JobResult) -> tuple[int, int]:
         pending.append(item)
     texts = [f"{i.title}\n{i.text}" for i in pending]
     instruction = relevance_instruction(ctx)
+    if texts and _stop(ctx, result, f"관련성 분류 전, 남은 자료 {len(texts)}개"):
+        # 분류하지 않은 자료는 그대로 두면 다음 수집이 이어서 분류한다
+        return 0, result.counts.get("excluded_genre", 0)
     try:
-        rel: list[Classification | None] = list(
+        rel: list[Classification | object | None] = list(
             ctx.relevance_classifier.classify_many(texts, RELEVANCE_LABELS, instruction)
         )
     except Exception as e:  # noqa: BLE001  일괄 실패 → 한 건씩 다시 시도
         log.warning("관련성 일괄 분류 실패, 한 건씩 재시도: %s", e)
         rel = []
         for text in texts:
+            if _stop(ctx, result, "관련성 분류 중"):
+                rel.append(_NOT_ASKED)
+                continue
             try:
                 rel.append(ctx.relevance_classifier.classify(text, RELEVANCE_LABELS, instruction))
             except Exception as e2:  # noqa: BLE001
@@ -125,6 +169,8 @@ def _classify_pending(ctx: JobContext, result: JobResult) -> tuple[int, int]:
 
     relevant = 0
     for item, c in zip(pending, rel, strict=True):
+        if c is _NOT_ASKED:
+            continue  # 끄는 중이라 묻지 않은 자료: 닫지 않고 다음 수집에 다시(C66)
         if c is None:
             # 같은 항목이 매 실행마다 실패하며 비용만 쓰지 않도록 관련성 0으로 닫는다
             ctx.repo.set_source_relevance(item.id, 0.0)
@@ -155,6 +201,8 @@ def _classify_pending(ctx: JobContext, result: JobResult) -> tuple[int, int]:
     topics = ctx.config.persona.topics
     todo = ctx.repo.relevant_items_without_topic(threshold)
     todo_texts = [f"{i.title}\n{i.text}" for i in todo]
+    if todo_texts and _stop(ctx, result, f"주제 분류 전, 남은 자료 {len(todo_texts)}개"):
+        return relevant, len(pending) + result.counts.get("excluded_genre", 0)
     # 관련성처럼 묶어서 보낸다(Gemini 무료 구간은 분당 요청 수가 작다, C27). 묶음이 실패하면 한 건씩
     try:
         ts: list[Classification | None] = list(
@@ -164,6 +212,9 @@ def _classify_pending(ctx: JobContext, result: JobResult) -> tuple[int, int]:
         log.warning("주제 일괄 분류 실패, 한 건씩 재시도: %s", e)
         ts = []
         for item, text in zip(todo, todo_texts, strict=True):
+            if _stop(ctx, result, "주제 분류 중"):
+                ts.append(None)  # 주제 없는 자료는 다음 수집이 다시 고른다
+                continue
             try:
                 ts.append(ctx.topic_classifier.classify(text, topics, topic_instruction(ctx)))
             except Exception as e2:  # noqa: BLE001  다음 실행에서 다시 시도된다
@@ -193,7 +244,9 @@ def _fetch_bodies(ctx: JobContext, result: JobResult, items: list[SourceItem] | 
         )
     else:
         todo = [i for i in items if not ctx.repo.body_done(i.id)]
-    for item in todo:
+    for n, item in enumerate(todo):
+        if _stop(ctx, result, f"원문 읽기, 남은 글 {len(todo) - n}개"):
+            break
         if not item.url or item.url.startswith("file:"):
             # 업로드 자료는 원문이 이미 본문이다
             ctx.repo.record_classification(
@@ -215,6 +268,8 @@ def _fetch_bodies(ctx: JobContext, result: JobResult, items: list[SourceItem] | 
         except Exception as e:  # noqa: BLE001  본문 실패는 요약문으로 대신한다
             log.info("본문 가져오기 실패(%s): %s", item.url, e)
             body = None
+        if not body and _stop(ctx, result, f"원문 읽기, 남은 글 {len(todo) - n}개"):
+            break  # 끄는 순간 끊겨 못 읽은 글: "failed"로 닫지 않고 다음 수집에서 다시 읽는다(C66)
         if body:
             ctx.repo.set_source_text(item.id, body)
             ctx.repo.set_source_facts(
@@ -244,6 +299,8 @@ def _judge_facts(ctx: JobContext, result: JobResult) -> int:
     if not todo:
         return 0
     texts = [f"{i.title}\n{i.text[:1500]}" for i in todo]
+    if _stop(ctx, result, f"구체 사실 판정 전, 남은 자료 {len(texts)}개"):
+        return 0
     try:
         labels: list[Classification | None] = list(
             ctx.relevance_classifier.classify_many(texts, FACTS_LABELS, FACTS_INSTRUCTION)
@@ -252,6 +309,9 @@ def _judge_facts(ctx: JobContext, result: JobResult) -> int:
         log.warning("구체 사실 일괄 판정 실패, 한 건씩 재시도: %s", e)
         labels = []
         for text in texts:
+            if _stop(ctx, result, "구체 사실 판정 중"):
+                labels.append(None)  # 판정 안 한 자료는 다음 실행에
+                continue
             try:
                 labels.append(
                     ctx.relevance_classifier.classify(text, FACTS_LABELS, FACTS_INSTRUCTION)

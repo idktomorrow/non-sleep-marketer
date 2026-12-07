@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -66,7 +67,10 @@ class LogNotifier:
         )
 
 
-def _web_sources(cfg: AppConfig, clock: SystemClock, stack: ExitStack) -> list:
+def _web_sources(
+    cfg: AppConfig, clock: SystemClock, stack: ExitStack, stopping: threading.Event | None = None
+) -> list:
+    """stopping(C66): 끄는 중 표시. 지연 대기가 바로 깨고 다음 검색 화면으로 넘어가지 않는다(--once는 None)."""
     from nsm.adapters.drivers import DriverUnavailableError, make_driver
     from nsm.adapters.sources.common import Pacer
     from nsm.adapters.sources.google_news import GoogleNewsSource
@@ -74,7 +78,8 @@ def _web_sources(cfg: AppConfig, clock: SystemClock, stack: ExitStack) -> list:
 
     s = cfg.settings
     c = s.collect
-    pacer = Pacer(c.min_delay_seconds, c.max_delay_seconds)
+    pacer = Pacer(c.min_delay_seconds, c.max_delay_seconds, stop_event=stopping)
+    stop = stopping.is_set if stopping is not None else (lambda: False)
 
     def gnews(body_fetcher=None):
         src = GoogleNewsSource(
@@ -102,9 +107,9 @@ def _web_sources(cfg: AppConfig, clock: SystemClock, stack: ExitStack) -> list:
         # 원문은 네이버와 같은 브라우저 읽기로(기사 본문 추출기 공유, ADR 0022)
         out.append(gnews(lambda url: fetch_article(driver, pacer, url)))
     if c.naver:
-        out.append(NaverSearchSource(driver, clock, pacer, recent=c.recent_period))
+        out.append(NaverSearchSource(driver, clock, pacer, recent=c.recent_period, stop=stop))
     if c.community:
-        out += [CommunitySource(u, driver, clock, pacer) for u in c.community_urls]
+        out += [CommunitySource(u, driver, clock, pacer, stop=stop) for u in c.community_urls]
     return out
 
 
@@ -208,6 +213,7 @@ def build_context(
     stack: ExitStack,
     secrets: SecretStore | None = None,
     notifier=None,
+    stopping: threading.Event | None = None,
 ) -> JobContext:
     from nsm.adapters.sources.google_trends import GoogleTrendsSource
     from nsm.adapters.sources.upload import UploadSource
@@ -225,7 +231,7 @@ def build_context(
     ]
     if c.google_trends:
         sources.append(GoogleTrendsSource(clock, tz=cfg.settings.timezone))
-    sources += _web_sources(cfg, clock, stack)
+    sources += _web_sources(cfg, clock, stack, stopping)
     from nsm.render import get_renderer
 
     ctx = JobContext(
@@ -400,8 +406,6 @@ def _setup_logging() -> None:
 
 def run_forever() -> None:
     """한 프로세스에서 스케줄러(작업 스레드 1개)와 대시보드(uvicorn)를 함께 띄운다 (ADR 0006)."""
-    import threading
-
     import uvicorn
 
     from nsm.adapters.notify.fanout import FanoutNotifier
@@ -433,7 +437,7 @@ def run_forever() -> None:
     try:
         notifier = DesktopNotifier(url)
         secrets = KeyringSecretStore()
-        ctx = build_context(cfg, db, drivers, secrets=secrets, notifier=notifier)
+        ctx = build_context(cfg, db, drivers, secrets=secrets, notifier=notifier, stopping=stopping)
         ctx.shutting_down = stopping.is_set
         notifier.enabled = lambda: ctx.config.settings.desktop_notifications
         # 모든 알림을 대시보드 알림함(종 모양)에도 남긴다(데스크톱 알림을 꺼도 남음, N2)

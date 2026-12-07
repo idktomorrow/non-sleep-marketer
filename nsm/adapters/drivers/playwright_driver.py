@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nsm.adapters.drivers.base import DriverUnavailableError, Link
+from nsm.adapters.drivers.base import DriverDisconnectedError, DriverUnavailableError, Link
+from nsm.pw_launch import spawn_ignoring_ctrl_c
+
+# 드라이버(node)·브라우저가 죽었을 때 Playwright가 내는 문구(C66). 2026-11-27 운영 로그:
+# "Page.goto: Target page, context or browser has been closed", "Connection closed while reading from the driver"
+_DEAD_MARKS = ("Connection closed", "has been closed")
 
 _LINKS_JS = """
 () => Array.from(document.querySelectorAll('a[href]')).map(a => {
@@ -43,6 +49,7 @@ class PlaywrightDriver:
         self._pw: Any = None
         self._ctx: Any = None
         self._page: Any = None
+        self._dead = False  # 드라이버가 끊겼음(C66): 닫기 때 죽은 연결에 닫기를 보내지 않는다
 
     def _ensure(self) -> Any:
         if self._page is not None:
@@ -52,10 +59,17 @@ class PlaywrightDriver:
         except ImportError as e:  # pragma: no cover
             raise DriverUnavailableError("playwright가 설치돼 있지 않습니다") from e
         self.profile_dir.mkdir(parents=True, exist_ok=True)
-        self._pw = sync_playwright().start()
+        self._dead = False  # 끊긴 뒤 다음 잡에서 다시 띄운다
+        # 드라이버(node)와 Chromium이 콘솔 Ctrl+C를 받지 않게 띄운다(C66, ADR 0084). 끌 때는 close()가 닫는다
+        self._pw = spawn_ignoring_ctrl_c(lambda: sync_playwright().start())
         try:
-            self._ctx = self._pw.chromium.launch_persistent_context(
-                str(self.profile_dir), headless=self.headless, locale="ko-KR"
+            self._ctx = spawn_ignoring_ctrl_c(
+                lambda: self._pw.chromium.launch_persistent_context(
+                    str(self.profile_dir),
+                    headless=self.headless,
+                    locale="ko-KR",
+                    handle_sigint=False,
+                )
             )
         except Exception as e:
             self._pw.stop()
@@ -67,24 +81,36 @@ class PlaywrightDriver:
         self._page.set_default_timeout(self.timeout_ms)
         return self._page
 
-    def goto(self, url: str) -> None:
+    def _call[T](self, fn: Callable[[Any], T]) -> T:
+        """페이지 동작. 드라이버·브라우저가 죽은 예외면 끊김으로 바꾼다(C66): 죽은 브라우저를 계속 붙잡지 않고,
+        다음 _ensure가 새로 띄운다. 그 밖의 예외(타임아웃 등)는 그대로."""
         page = self._ensure()
-        page.goto(url, wait_until="domcontentloaded")
+        try:
+            return fn(page)
+        except Exception as e:
+            if not any(m in str(e) for m in _DEAD_MARKS):
+                raise
+            self._dead = True
+            self.close()
+            raise DriverDisconnectedError("브라우저가 끊겼습니다") from e
+
+    def goto(self, url: str) -> None:
+        self._call(lambda page: page.goto(url, wait_until="domcontentloaded"))
 
     def links(self) -> list[Link]:
-        page = self._ensure()
-        return [Link(**d) for d in page.evaluate(_LINKS_JS)]
+        return [Link(**d) for d in self._call(lambda page: page.evaluate(_LINKS_JS))]
 
     def page_text(self) -> str:
-        return str(self._ensure().inner_text("body"))
+        return str(self._call(lambda page: page.inner_text("body")))
 
     def article_text(self) -> str:
         """본문으로 보이는 칸의 글(메뉴·댓글·추천 글을 덜 섞음)."""
-        return str(self._ensure().evaluate(_ARTICLE_JS))
+        return str(self._call(lambda page: page.evaluate(_ARTICLE_JS)))
 
     def close(self) -> None:
         try:
-            if self._ctx is not None:
+            # 죽은 연결에는 닫기를 보내지 않는다(응답을 기다리며 멈추지 않게, C66). Playwright 멈춤만 최선으로
+            if self._ctx is not None and not self._dead:
                 self._ctx.close()
         except Exception:  # noqa: BLE001  브라우저가 이미 죽었어도 Playwright는 멈춘다
             pass

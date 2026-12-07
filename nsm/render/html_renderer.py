@@ -308,8 +308,20 @@ class HtmlCardRenderer:
         if self._browser is None:
             from playwright.sync_api import sync_playwright
 
-            self._pw = sync_playwright().start()
-            self._browser = self._pw.chromium.launch()
+            from nsm.pw_launch import spawn_ignoring_ctrl_c
+
+            # 드라이버·브라우저가 콘솔 Ctrl+C를 받지 않게(C66, ADR 0084). 끌 때는 close()가 닫는다
+            def start():
+                self._pw = sync_playwright().start()
+                try:
+                    self._browser = self._pw.chromium.launch(handle_sigint=False)
+                except Exception:
+                    # 띄우기 실패 때 드라이버를 남기지 않는다(C66 리뷰: Ctrl+C도 안 받아 꺼도 남음)
+                    self._pw.stop()
+                    self._pw = None
+                    raise
+
+            spawn_ignoring_ctrl_c(start)
         return self._browser
 
     def _render(

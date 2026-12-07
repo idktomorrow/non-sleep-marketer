@@ -64,6 +64,7 @@
 | [0076](0076-metrics-page-retry.md) | 성과 읽기에서 글 페이지가 안 열린 일시적 실패(code=page)만 5초 쉬고 그 자리에서 한 번 다시 읽음, 다음 날 다시 읽기(C44)는 그대로 겹쳐 둠 | 채택 |
 | [0077](0077-api-key-expiry-watch.md) | API 키 만료는 사람이 적은 만료일 메모(7·3·1·0일 전, 지나면 하루 한 번) + health의 하루 한 번 자동 키 확인 + 실행 중 401/403 즉시 알림(하루 한 번) | 채택 |
 | [0078](0078-threads-publish-stay-on-tab.md) | 스레드 게시 뒤 게시 탭을 떠나지 않고 확인은 다른 탭에서: 창이 닫힌 뒤 5초 + "게시 중/게시됨" 최대 15초, 비활성 '게시'는 누르지 않음, 증거는 게시 탭에서 5초 예산 | 채택 |
+| [0084](0084-ctrl-c-shutdown-playwright.md) | Ctrl+C로 끌 때 Playwright 드라이버·브라우저는 "Ctrl+C 무시" 콘솔 속성을 상속받아 띄우고(`pw_launch.spawn_ignoring_ctrl_c`, `handle_sigint=False`), 수집은 끄는 중이면 다음 페이지로 안 넘어가고 "중단"으로 기록. 150초 대기는 안전망으로 유지 | 채택 |
 | [0083](0083-discord-webhook-notifier.md) | 디스코드 웹훅으로도 알림(`FanoutNotifier(desktop, webhook)`). 주소는 keyring 비밀값(`KEYS` 밖), 디스코드 주소만 받음, 기본 경고·오류만, 멘션 차단, httpx 로그의 웹훅 줄만 필터 | 채택 |
 | [0082](0082-tolerant-config-read-merge-save-and-presend-retry.md) | 설정은 읽을 때 관대(창 길이 하한만 풀고 경고)·저장할 때 엄격, 대시보드 저장은 바뀐 항목만 파일 위에 합쳐 씀. 폐기 원고는 하루 2건까지 다시 만들고, 댓글 보내기 전 단계 일시 오류는 2회 재시도 | 채택 |
 | [0081](0081-dashboard-error-pages-and-doctor-severity.md) | 대시보드 오류는 HTMX면 배너 조각, JSON 요청이면 JSON, 브라우저면 오류 화면(상태 코드 그대로, 편집 400은 입력을 다시 채움). doctor는 설정 없음·Claude 키 없음과 실계정일 때 Aside·게시 계정 없음을 FAIL로, 드라이런이면 WARN | 채택 |

@@ -98,6 +98,8 @@ def run_keyword_draft(ctx: JobContext, keyword: str) -> JobResult:
 
     chosen = sorted(candidates, key=lambda x: -x[1])[:SOURCES_PER_CONTENT]
     result.counts["bodies"] = _fetch_bodies(ctx, result, items=[i for i, _ in chosen])
+    if result.interrupted:  # 끄는 중이라 원문 읽기를 멈춤(C66): 원고는 만들지 않고 "중단"으로
+        return result
     # 원문을 읽었으면 요약문 대신 원문으로 만든다. 원문에만 제외어가 있던 글은 여기서 뺀다
     chosen = [(ctx.repo.get_source_item(i.id) or i, rel) for i, rel in chosen]
     chosen = [(i, rel) for i, rel in chosen if not excluded_word(i, words)]

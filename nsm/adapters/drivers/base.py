@@ -26,3 +26,7 @@ class BrowserDriver(Protocol):
 
 class DriverUnavailableError(RuntimeError):
     pass
+
+
+class DriverDisconnectedError(DriverUnavailableError):
+    """띄워 둔 드라이버·브라우저가 끊김(C66). 다음 동작에서 다시 띄울 수 있다."""
