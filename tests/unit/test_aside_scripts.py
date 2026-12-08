@@ -87,3 +87,46 @@ def test_instagram_reply_sends_with_enter_before_clicking() -> None:
 def test_threads_publish_still_asserts_handle_before_upload() -> None:
     js = threads._PUBLISH
     assert js.index("await nsmAssertHandle(pg, readHandle)") < js.index("await nsmFiles()")
+
+
+def test_instagram_publish_retries_find_after_share_c67() -> None:  # (1)
+    js = instagram._PUBLISH
+    # "공유되었습니다" 확인 → Escape → 예산(find_ms, 25초 여유) 안에서 3초 간격 반복
+    order = [
+        "/공유되었습니다|게시물이 공유/",
+        "await pg.keyboard.press('Escape')",
+        "await nsmUntil(",
+    ]
+    pos = -1
+    for s in order:
+        pos = js.index(s, pos + 1)
+    loop = js[js.index("const wait = Math.min(ARGS.find_ms") : js.index("if (mine) return")]
+    assert "nsmLeft() - 25000" in loop and "ARGS.probe && wait > 0" in loop
+    assert re.search(
+        r"nsmUntil\(async \(\) => \(nsmLeft\(\) > 25000 \? await findOnce\(\) : null\), wait, 3000\)",
+        loop,
+    )
+    # 회차 안 예외는 그 회차만 '못 찾음'(바깥 catch로 빠져 반복이 끝나지 않게)
+    find_once = _between(js, "const findOnce", "};")
+    assert "try { return await findMine(pg, 2); } catch" in find_once and "return null" in find_once
+    # 옛 한 번짜리 확인은 없다
+    assert "nsmLeft() > 25000 ? await findMine(pg, 2) : null" not in js
+
+
+def test_instagram_idempotency_check_stays_before_files_c67() -> None:  # (2)
+    js = instagram._PUBLISH
+    before = js.index("const before = await findMine(pg, 2);")
+    assert before < js.index("await nsmFiles()")
+
+
+def test_instagram_profile_goto_has_deadline_timeout_c67() -> None:  # (3)
+    body = _between(instagram.JS_IG, "async function latestCodes", "return await pg.evaluate")
+    assert "{ timeout: Math.max(1000, Math.min(30000, nsmLeft() - 10000)) }" in body
+    assert body.index("pg.goto(") < body.index("nsmLeft() - 10000")
+
+
+def test_instagram_post_metrics_returns_screen_text_when_no_number_c67() -> None:  # (4)
+    js = instagram._POST_METRICS
+    assert "t2 = ready || (await read());" in js
+    # 숫자를 기다리는 20초 대기는 그대로(느린 로딩에서 진짜 숫자를 놓치지 않게)
+    assert js.index("const ready = await nsmUntil(") < js.index("t2 = ready || (await read());")

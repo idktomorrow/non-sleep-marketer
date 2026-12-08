@@ -6,7 +6,12 @@ import pytest
 
 from nsm.adapters.drivers.aside import AsideError
 from nsm.adapters.platforms.aside_common import PlatformError
-from nsm.adapters.platforms.instagram import InstagramAdapter, ig_number, parse_insights
+from nsm.adapters.platforms.instagram import (
+    InstagramAdapter,
+    ig_number,
+    parse_insights,
+    views_pending,
+)
 
 # /insights/media/<id>/ 페이지 main의 innerText 원문(계정 정보 없음). 맨 앞 "0"은 조회수 제목 앞에 붙은 숫자,
 # "홈 6 · 프로필 4"는 조회수가 나온 곳별 숫자다. 예전 정규식은 맨 앞 "0"을 조회수로, "게시물 반응 0"을 좋아요로 읽었다
@@ -212,3 +217,81 @@ def test_zero_views_with_reactions_is_impossible(clock, tmp_path, monkeypatch, t
     with pytest.raises(PlatformError) as ei:
         _adapter(clock, {"text": text, "comments": 0}).read_post_metrics("P1")
     assert why in str(ei.value)
+
+
+# 12-06 03:21(Dgjk6ywI9e6)·12-08 03:27(Dgpb4yxnY_L) 증거와 같은 모양: 인사이트는 열렸고 조회수가 집계 전(--)
+PENDING = """0
+조회수
+조회수
+--
+조회한 사람
+--
+반응
+반응
+--
+게시물 반응
+0
+좋아요
+0
+댓글
+0
+저장
+0
+공유
+0
+참여한 계정
+--"""
+
+
+def test_views_pending_is_recorded_as_none_without_evidence_c67(
+    clock, tmp_path, monkeypatch, caplog
+) -> None:  # (6)
+    monkeypatch.setenv("NSM_HOME", str(tmp_path))
+    page = {"url": "https://www.instagram.com/insights/media/1/", "text": PENDING}
+    a = _adapter(clock, {"text": PENDING, "insights": True, "comments": 0, "page": page})
+    with caplog.at_level("INFO"):
+        m = a.read_post_metrics("P1")
+    assert (m.views, m.reach, m.likes, m.comments, m.saves, m.shares) == (None, None, 0, 0, 0, 0)
+    assert "인사이트 조회수 집계 전(--), 다음 실행에 다시 읽음: P1" in caplog.text
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]  # 증거 폴더 없음
+
+
+def test_pending_views_with_reactions_is_still_ui_changed_c67(
+    clock, tmp_path, monkeypatch
+) -> None:  # (7)
+    monkeypatch.setenv("NSM_HOME", str(tmp_path))
+    text = PENDING.replace("좋아요\n0", "좋아요\n2")
+    a = _adapter(clock, {"text": text, "insights": True, "comments": 0})
+    with pytest.raises(PlatformError) as ei:
+        a.read_post_metrics("P1")
+    assert ei.value.kind == "ui_changed" and "조회수를 못 찾음" in str(ei.value)
+
+
+@pytest.mark.parametrize("text", ["", "0"])
+def test_empty_or_loading_text_is_still_ui_changed_c67(
+    clock, tmp_path, monkeypatch, text
+) -> None:  # (8)
+    monkeypatch.setenv("NSM_HOME", str(tmp_path))
+    page = {"url": "https://www.instagram.com/insights/media/1/", "text": text}
+    a = _adapter(clock, {"text": text, "insights": True, "comments": 0, "page": page})
+    with pytest.raises(PlatformError) as ei:
+        a.read_post_metrics("P1")
+    assert ei.value.kind == "ui_changed" and "조회수를 못 찾음" in str(ei.value)
+    assert ei.value.evidence_dir and "증거:" in str(ei.value)
+
+
+def test_views_pending_needs_all_three_conditions_c67() -> None:  # (9)
+    got = parse_insights(PENDING)
+    assert views_pending(PENDING, got)
+    # ① 조회수 값이 있으면 아니다
+    assert not views_pending(PENDING, {**got, "views": 0})
+    # ② 화면이 열리지 않음: 빈 글, 조회수 없음, 조회수 뒤가 "--"가 아님, 조회한 사람 없음
+    assert not views_pending("", parse_insights(""))
+    assert not views_pending("0", parse_insights("0"))
+    no_views = PENDING.replace("조회수", "다른 항목")
+    assert not views_pending(no_views, parse_insights(no_views))
+    no_reach = PENDING.replace("조회한 사람", "다른 항목")
+    assert not views_pending(no_reach, parse_insights(no_reach))
+    # ③ 반응이 1 이상이면 아니다(항목마다)
+    for key in ("reach", "likes", "comments", "saves", "shares"):
+        assert not views_pending(PENDING, {**got, key: 1}), key

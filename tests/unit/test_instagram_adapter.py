@@ -371,3 +371,9 @@ def test_probe_collapses_tabs_nbsp_and_runs_of_spaces_c60() -> None:
     assert _probe(f"{VIRTUAL_PERSON_TEXT}\n짧은\t  글") == ""  # 접으면 4자: 8자 미만
     long = f"{VIRTUAL_PERSON_TEXT}\n" + "가  나\t" * 30
     assert _probe(long) == ("가 나 " * 20)[:40]  # 접은 뒤 앞 40자
+
+
+def test_publish_passes_find_budget_c67(tmp_path, clock) -> None:  # (5)
+    a, media = _adapter(tmp_path, clock, data={"code": "Cabc", "ratio": 0.8})
+    a.publish(_post(media))
+    assert a.repl.calls[0][1]["find_ms"] == 90_000  # 게시 뒤 글 찾기: 한 번 → 90초 동안 3초 간격

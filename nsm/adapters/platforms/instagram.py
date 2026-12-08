@@ -44,6 +44,8 @@ COMMENT_BATCH = 4
 IDEMPOTENCY_WINDOW = timedelta(hours=72)
 CARD_RATIO = 0.8  # 4:5
 RATIO_TOLERANCE = 0.03
+# 게시 뒤 프로필에서 글을 찾는 최대 시간(3초 간격, C67: 한 번 → 반복, threads.py와 같은 값)
+FIND_AFTER_POST_MS = 90_000
 
 JS_IG = (
     JS_ASSERT_HANDLE
@@ -131,7 +133,8 @@ async function postInfo(pg, code) {
   }, [code, ARGS.handle]);
 }
 async function latestCodes(pg, n) {
-  await pg.goto('https://www.instagram.com/' + ARGS.handle + '/');
+  // 게시 뒤 반복 확인의 마지막 회차가 마감을 넘기지 않게 마감 기반 시간 제한(스레드 _FIND_MINE과 같은 규칙, C67)
+  await pg.goto('https://www.instagram.com/' + ARGS.handle + '/', { timeout: Math.max(1000, Math.min(30000, nsmLeft() - 10000)) });
   const any = await nsmUntil(async () => (await pg.locator('a[href*="/p/"]').count()) > 0, 15000);
   // 글이 정말 없는 계정(프로필 머리는 뜸)만 빈 목록. 프로필도 안 뜨면 오류(C37)
   if (!any) await nsmEnsure(pg, await pg.locator('header').count(), '프로필이 15초 안에 열리지 않음');
@@ -235,8 +238,15 @@ try {
   const shared = await nsmUntil(async () => /공유되었습니다|게시물이 공유/.test(await pg.evaluate(() => document.body.innerText)), 60000, 1500);
   if (!shared) return { code: '', posted: 'unknown', page: await evidence() };
   await pg.keyboard.press('Escape');
-  // 글 하나를 여는 데 약 10초. 120초 강제 종료에 걸리지 않을 만큼 남았을 때만 주소를 찾는다.
-  const mine = nsmLeft() > 25000 ? await findMine(pg, 2) : null;
+  await sleep(Math.min(2000, nsmLeft()));
+  // 게시 직후 프로필 격자는 바로 안 바뀔 수 있다(12-03·12-08: 머리만 뜨고 글 격자가 없어 한 번 보고 포기).
+  // find_ms 예산 안에서 3초 간격으로 다시 찾는다(C67, ADR 0078 개정 1). "공유되었습니다" 뒤에는 업로드가 끝나 있어
+  // 같은 탭을 프로필로 옮겨도 된다(스레드와 달리 확인 탭을 따로 열지 않음).
+  // 회차 안 예외는 그 회차만 '못 찾음'으로 본다(바깥 catch로 빠지면 반복이 끝난다, 스레드 makeChecker와 같은 규칙).
+  const findOnce = async () => { try { return await findMine(pg, 2); } catch (e) { return null; } };
+  // 글 하나를 여는 데 약 10초. 못 찾았을 때 증거를 찍을 25초는 남긴다(120초 강제 종료 전에).
+  const wait = Math.min(ARGS.find_ms, nsmLeft() - 25000);
+  const mine = ARGS.probe && wait > 0 ? await nsmUntil(async () => (nsmLeft() > 25000 ? await findOnce() : null), wait, 3000) : null;
   if (mine) return { code: mine.code, ratio: mine.ratio, posted: true };
   return { code: '', posted: true, page: await evidence() };
 } catch (e) {
@@ -412,7 +422,9 @@ if (has) {
   // "조회수" 줄 바로 뒤(같은 줄 또는 다음 줄)에 숫자가 보일 때까지. 맨 앞 "0 / 조회수"(제목 앞 숫자)는 준비가 아니다
   const ready = await nsmUntil(async () => { const t = await read(); return /(^|\n)[ \t]*조회수[ \t]*(\n[ \t]*)?[0-9]/.test(t) ? t : ''; }, 20000) || '';
   // 여는 중에는 "0"만 먼저 보인다(C44 1번에서 확인): 0.5초 간격으로 읽어 두 번 연속 같을 때까지(1초 동안 그대로, 최대 10초)
-  t2 = ready;
+  // 20초 안에 숫자가 안 보이면 빈 글 대신 지금 화면 글을 돌려준다. 집계 전("조회수 / --")인지는 파이썬이
+  // 가른다(C67, ADR 0069 개정 1: 빈 글이면 '없음'과 '아직'을 가를 수 없었다)
+  t2 = ready || (await read());
   let same = 0;
   const until = Date.now() + 10000;
   while (ready && same < 2 && Date.now() < until) {
@@ -553,6 +565,34 @@ def impossible_zero(got: dict[str, int | None]) -> str:
     return ""
 
 
+_REACTIONS = ("reach", "likes", "comments", "saves", "shares")
+
+
+def views_pending(text: str, got: dict[str, int | None]) -> bool:
+    """조회수가 아직 집계 전("--")인 정상 화면인지(C67, ADR 0069 개정 1). 셋 다 맞을 때만 참이다.
+
+    1. 조회수 값이 없다(`got["views"] is None`).
+    2. 인사이트 화면이 실제로 열렸다: "조회수" 이름 바로 뒤가 "--" 자리이고 "조회한 사람" 이름도 있다.
+       빈 글, "조회수"가 없는 글, 여는 중 "0"만 있는 글은 아니다.
+    3. 다른 반응(조회한 사람·좋아요·댓글·저장·공유)에 1 이상이 없다. 반응이 있는데 조회수가 "--"면 비정상이다.
+    """
+    if got.get("views") is not None:
+        return False
+    toks = _tokens(text)
+    labels = {v for k, v in toks if k == "text"}
+    if INSIGHT_LABELS["reach"] not in labels:
+        return False
+    dash_after_views = any(
+        tok == ("text", INSIGHT_LABELS["views"])
+        and i + 1 < len(toks)
+        and toks[i + 1] == ("none", None)
+        for i, tok in enumerate(toks)
+    )
+    if not dash_after_views:
+        return False
+    return not any((got.get(k) or 0) >= 1 for k in _REACTIONS)
+
+
 _probe = post_probe  # 규칙은 aside_common.post_probe 한 곳(스레드와 같음)
 
 
@@ -576,7 +616,12 @@ class InstagramAdapter(AsideAdapterBase):
             raise PlatformError("인스타그램 게시에는 이미지가 필요합니다", "config_or_bug")
         images = check_upload_paths(post.images, self.media_dir)
         since = (self._now() - IDEMPOTENCY_WINDOW).isoformat()
-        args = {"text": post.text, "probe": _probe(post.text), "since": since}
+        args = {
+            "text": post.text,
+            "probe": _probe(post.text),
+            "since": since,
+            "find_ms": FIND_AFTER_POST_MS,
+        }
         data = self._run(_PUBLISH, args, images) or {}
         code = data.get("code", "")
         if data.get("existing"):
@@ -687,9 +732,16 @@ class InstagramAdapter(AsideAdapterBase):
     def read_post_metrics(self, post_external_id: str) -> PostMetrics:
         self._need("post_metrics")
         d = self._run(_POST_METRICS, {"code": post_external_id}) or {}
-        got = parse_insights(str(d.get("text") or ""))
+        text = str(d.get("text") or "")
+        got = parse_insights(text)
+        if views_pending(text, got):
+            # 집계 전(--)은 장애가 아니다. 가짜 0도 저장하지 않고 비워 둔다. 최근 글은 다음 밤 다시 읽어 채운다(C67)
+            log.info(
+                "인스타그램: 인사이트 조회수 집계 전(--), 다음 실행에 다시 읽음: %s",
+                post_external_id,
+            )
         # 있을 수 없는 값은 0으로 저장하지 않고 실패로 남긴다(C44: 틀린 0이 한 달 동안 "성공"으로 쌓였다)
-        if why := impossible_zero(got):
+        elif why := impossible_zero(got):
             err = PlatformError(f"인스타그램: {why}: {post_external_id}", "ui_changed")
             page = d.get("page")
             ev = self._save_evidence(
