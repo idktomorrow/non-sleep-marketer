@@ -105,7 +105,8 @@ async function nextStep(pg, from) {
 }
 // 글 페이지 정보: 캡션, 시각, 이미지 비율
 async function postInfo(pg, code) {
-  await pg.goto('https://www.instagram.com/p/' + code + '/');
+  // 마감 기반 시간 제한: 게시 뒤 반복 확인의 마지막 회차가 120초 강제 종료를 넘기지 않게(C67 리뷰)
+  await pg.goto('https://www.instagram.com/p/' + code + '/', { timeout: Math.max(1000, Math.min(30000, nsmLeft() - 10000)) });
   // 멱등 확인용: 글이 안 열렸는데 "내 글 아님"으로 넘어가면 두 번 올린다. 비면 오류(C37)
   await nsmNeed(pg, async () => (await pg.locator('article img, main img').count()) > 0, 20000, '게시물 본문이 20초 안에 열리지 않음');
   await sleep(1500);
@@ -242,8 +243,14 @@ try {
   // 게시 직후 프로필 격자는 바로 안 바뀔 수 있다(12-03·12-08: 머리만 뜨고 글 격자가 없어 한 번 보고 포기).
   // find_ms 예산 안에서 3초 간격으로 다시 찾는다(C67, ADR 0078 개정 1). "공유되었습니다" 뒤에는 업로드가 끝나 있어
   // 같은 탭을 프로필로 옮겨도 된다(스레드와 달리 확인 탭을 따로 열지 않음).
-  // 회차 안 예외는 그 회차만 '못 찾음'으로 본다(바깥 catch로 빠지면 반복이 끝난다, 스레드 makeChecker와 같은 규칙).
-  const findOnce = async () => { try { return await findMine(pg, 2); } catch (e) { return null; } };
+  // 회차 안 예외(글이 안 열림·화면 요소 없음·시간 초과)는 그 회차만 '못 찾음'으로 본다(스레드 makeChecker와 같은 규칙).
+  // 요청 제한·로그인·계정 불일치는 다시 열수록 나빠지니 삼키지 않고 반복을 끝낸다(바깥 catch → 지금처럼 'unknown', C67 리뷰)
+  const findOnce = async () => {
+    try { return await findMine(pg, 2); } catch (e) {
+      if (e && ['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e;
+      return null;
+    }
+  };
   // 글 하나를 여는 데 약 10초. 못 찾았을 때 증거를 찍을 25초는 남긴다(120초 강제 종료 전에).
   const wait = Math.min(ARGS.find_ms, nsmLeft() - 25000);
   const mine = ARGS.probe && wait > 0 ? await nsmUntil(async () => (nsmLeft() > 25000 ? await findOnce() : null), wait, 3000) : null;
@@ -566,6 +573,7 @@ def impossible_zero(got: dict[str, int | None]) -> str:
 
 
 _REACTIONS = ("reach", "likes", "comments", "saves", "shares")
+_COUNTED = ("likes", "comments", "saves", "shares")  # 집계 전 화면에서도 0으로 보이는 칸
 
 
 def views_pending(text: str, got: dict[str, int | None]) -> bool:
@@ -575,6 +583,7 @@ def views_pending(text: str, got: dict[str, int | None]) -> bool:
     2. 인사이트 화면이 실제로 열렸다: "조회수" 이름 바로 뒤가 "--" 자리이고 "조회한 사람" 이름도 있다.
        빈 글, "조회수"가 없는 글, 여는 중 "0"만 있는 글은 아니다.
     3. 다른 반응(조회한 사람·좋아요·댓글·저장·공유)에 1 이상이 없다. 반응이 있는데 조회수가 "--"면 비정상이다.
+       좋아요·댓글·저장·공유는 실제 숫자(0)로 보여야 한다. 전부 "--"면 아직 덜 열린 화면일 수 있다(C67 리뷰).
     """
     if got.get("views") is not None:
         return False
@@ -589,6 +598,8 @@ def views_pending(text: str, got: dict[str, int | None]) -> bool:
         for i, tok in enumerate(toks)
     )
     if not dash_after_views:
+        return False
+    if any(got.get(k) is None for k in _COUNTED):
         return False
     return not any((got.get(k) or 0) >= 1 for k in _REACTIONS)
 

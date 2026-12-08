@@ -295,3 +295,32 @@ def test_views_pending_needs_all_three_conditions_c67() -> None:  # (9)
     # ③ 반응이 1 이상이면 아니다(항목마다)
     for key in ("reach", "likes", "comments", "saves", "shares"):
         assert not views_pending(PENDING, {**got, key: 1}), key
+    # 반응 칸까지 전부 "--"면 덜 열린 화면일 수 있다(리뷰 반영): 집계 전이 아니다
+    all_dash = PENDING.replace("좋아요\n0", "좋아요\n--").replace("저장\n0", "저장\n--")
+    assert not views_pending(all_dash, parse_insights(all_dash))
+    for key in ("likes", "comments", "saves", "shares"):
+        assert not views_pending(PENDING, {**got, key: None}), key
+
+
+def test_all_dash_screen_is_still_ui_changed_c67(clock, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("NSM_HOME", str(tmp_path))
+    text = "\n".join(
+        [
+            "조회수",
+            "--",
+            "조회한 사람",
+            "--",
+            "좋아요",
+            "--",
+            "댓글",
+            "--",
+            "저장",
+            "--",
+            "공유",
+            "--",
+        ]
+    )
+    a = _adapter(clock, {"text": text, "insights": True, "comments": 0})
+    with pytest.raises(PlatformError) as ei:
+        a.read_post_metrics("P1")
+    assert ei.value.kind == "ui_changed"

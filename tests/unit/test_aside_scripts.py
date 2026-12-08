@@ -107,8 +107,10 @@ def test_instagram_publish_retries_find_after_share_c67() -> None:  # (1)
         loop,
     )
     # 회차 안 예외는 그 회차만 '못 찾음'(바깥 catch로 빠져 반복이 끝나지 않게)
-    find_once = _between(js, "const findOnce", "};")
+    find_once = _between(js, "const findOnce", "\n  };")
     assert "try { return await findMine(pg, 2); } catch" in find_once and "return null" in find_once
+    # 요청 제한·로그인·계정 불일치는 삼키지 않는다(다시 열수록 나빠짐, 리뷰 반영)
+    assert "['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e" in find_once
     # 옛 한 번짜리 확인은 없다
     assert "nsmLeft() > 25000 ? await findMine(pg, 2) : null" not in js
 
@@ -120,9 +122,13 @@ def test_instagram_idempotency_check_stays_before_files_c67() -> None:  # (2)
 
 
 def test_instagram_profile_goto_has_deadline_timeout_c67() -> None:  # (3)
+    deadline = "{ timeout: Math.max(1000, Math.min(30000, nsmLeft() - 10000)) }"
     body = _between(instagram.JS_IG, "async function latestCodes", "return await pg.evaluate")
-    assert "{ timeout: Math.max(1000, Math.min(30000, nsmLeft() - 10000)) }" in body
+    assert deadline in body
     assert body.index("pg.goto(") < body.index("nsmLeft() - 10000")
+    # 글 페이지(postInfo)도 같은 규칙(반복의 마지막 회차가 마감을 넘기지 않게, 리뷰 반영)
+    info = _between(instagram.JS_IG, "async function postInfo", "await nsmNeed(")
+    assert "pg.goto(" in info and deadline in info
 
 
 def test_instagram_post_metrics_returns_screen_text_when_no_number_c67() -> None:  # (4)
