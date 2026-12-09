@@ -2,7 +2,7 @@
 
 **잠들지 않는 AI 가상 인플루언서 마케터.** 내 PC에 켜 두기만 하면, 내가 정한 가상 인물(페르소나)이 관심 주제의 자료를 모으고, 카드뉴스와 글을 만들어 인스타그램·스레드에 올리고, 댓글에 답하고, 성과를 정리합니다. 민감한 글과 댓글은 사람에게 넘기고, 법으로 정해진 가상인물·광고 표기는 자동으로 넣습니다.
 
-> 상태: **실계정 운영 중** · 2026-10-13부터 · 버전 0.4.55(버전은 pyproject.toml이 원본) · 인스타그램·스레드. 빠지거나 미흡한 부분은 [known-gaps.md](docs/known-gaps.md)에 모아 두었습니다.
+> 상태: **실계정 운영 중** · 2026-10-13부터 · 버전 0.4.56(버전은 pyproject.toml이 원본) · 인스타그램·스레드. 빠지거나 미흡한 부분은 [known-gaps.md](docs/known-gaps.md)에 모아 두었습니다.
 
 ![대시보드 "오늘" 화면](docs/samples/ui/after/1-overview-desktop.png)
 
@@ -118,12 +118,12 @@ flowchart LR
 | `v0.2-live` | 2026-10-13 | 실계정 연결(스레드·인스타그램), 주간 리포트, 카드뉴스 렌더러. 이날 실계정 첫 실행 |
 | `v0.3-mvp` | 2026-10-13 | 원고 품질, 카드 편집 화면, 대시보드 디자인 |
 | `v0.4-quality` | 2026-10-15 | 계약 테스트, 품질 체크리스트, 카드 스타일 3종 |
-| 지금 | 0.4.55 | 운영하며 고친 안정화·문서 질문(RAG)·장애 화면·백업·API 키 점검 |
+| 지금 | 0.4.56 | 운영하며 고친 안정화·문서 질문(RAG)·장애 화면·백업·API 키 점검 |
 
-숫자로 보면 (저장소 기준, 2026-12-06)
-- 테스트 **1,878개** (`uv run pytest --co`의 마지막 줄, 실계정 계약 테스트 13개는 기본 제외)
+숫자로 보면 (저장소 기준, 2026-12-08)
+- 테스트 **1,889개** (`uv run pytest --co`의 마지막 줄, 실계정 계약 테스트 13개는 기본 제외)
 - 설계 결정 기록(ADR) **84개** ([docs/adr/](docs/adr/README.md))
-- 배치 **103개**, 배치마다 devlog 한 편 ([docs/devlog/](docs/devlog/README.md))
+- 배치 **104개**, 배치마다 devlog 한 편 ([docs/devlog/](docs/devlog/README.md))
 - 운영 중 장애 기록 **17건** ([docs/incidents/](docs/incidents/README.md))
 
 남은 과제는 [known-gaps.md](docs/known-gaps.md)에 있습니다.
@@ -239,5 +239,5 @@ The engine talks only to ports; adapters (Claude, Gemini, Aside/Playwright brows
 Reliability: isolated job failures with retries, rate-limit back-off, login-loss detection, catch-up of missed jobs, daily backups and API-key expiry alerts.
 A RAG chatbot (`/ask`) answers questions from project docs, collected sources and our own posts, with citations.
 **Stack**: Python 3.12 + uv + Typer; DuckDB (tables and RAG vector search via `list_cosine_similarity`, no external vector DB); FastAPI + Jinja2 + HTMX; APScheduler 3; Claude API (generation, RAG answers, failure diagnosis); Gemini REST via httpx (classification, embeddings); optional OpenAI image API; Aside browser for publishing and comments, Playwright Chromium for collection and card rendering; pytest, ruff, GitHub Actions. Nothing to deploy (one PC plus API keys); paid calls are Claude and the optional image API, with Gemini on its free tier.
-**Status**: running on live accounts since 2026-10-13, version 0.4.55 (pyproject.toml is the source), 1,878 tests, 84 ADRs, 103 batches with devlogs, 17 incident write-ups.
+**Status**: running on live accounts since 2026-10-13, version 0.4.56 (pyproject.toml is the source), 1,889 tests, 84 ADRs, 104 batches with devlogs, 17 incident write-ups.
 Keys stay in the Windows Credential Manager; required AI, virtual-person and ad labels are inserted automatically and cannot be turned off.
