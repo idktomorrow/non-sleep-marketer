@@ -976,3 +976,18 @@ def test_off_level_with_url_shows_notice_c68(hook_env) -> None:
 def test_off_level_without_url_shows_no_notice_c68(env) -> None:
     assert env["holder"]["cfg"].settings.webhook_level == "off"
     assert OFF_NOTICE not in env["client"].get("/settings").text
+
+
+def test_off_notice_follows_saved_level_not_unsaved_pick_c68(hook_env) -> None:
+    """테스트·지우기 뒤 조각은 저장 안 한 선택을 보여 주지만, 안내는 저장된 수준으로 판단한다(리뷰 반영)."""
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    hook_env["state"].secrets.set(WEBHOOK_SECRET, FAKE_HOOK)
+    hook_env["state"].webhook_test = lambda: True
+    # 저장은 끔, 화면에서 경고로 바꾸고 테스트: 여전히 아무것도 안 가므로 안내가 있다
+    r = _hx(hook_env, "/settings/webhook/test", webhook_section="1", webhook_level="warn")
+    assert 'value="warn" selected' in r.text and OFF_NOTICE in r.text
+    # 저장은 경고, 화면에서 끔으로 바꾸고 테스트: 알림은 계속 가므로 안내가 없다
+    _hx(hook_env, "/settings/webhook", webhook_section="1", webhook_level="warn", value="")
+    r = _hx(hook_env, "/settings/webhook/test", webhook_section="1", webhook_level="off")
+    assert 'value="off" selected' in r.text and OFF_NOTICE not in r.text

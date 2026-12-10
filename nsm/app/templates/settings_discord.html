@@ -12,7 +12,8 @@
   {% elif webhook_msg == 'missing' %}<div class="notice warn">등록된 웹훅 주소가 없습니다. 먼저 주소를 넣고 "디스코드 설정 저장"을 누르세요.</div>{% endif %}
   <input type="hidden" name="webhook_section" value="1" form="webhook-save-form">
   <label>디스코드로 보낼 알림 <span class="hint">오류=로그인 끊김·게시 실패·잡 실패 같은 것. 경고=비용 상한·키 만료 임박·백업 복사 실패 같은 것. 정보=검토 대기·'지금 실행' 완료. 집 PC를 켜 두고 밖에 있을 때 휴대폰으로 받습니다</span><select name="webhook_level" form="webhook-save-form">{% for k, label in WEBHOOK_LEVELS %}<option value="{{ k }}" {% if v.webhook_level == k %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
-  {% if webhook_present and v.webhook_level == 'off' %}<div class="notice warn">웹훅 주소는 저장돼 있지만 알림 수준이 '끔'이라 디스코드로는 아무것도 보내지 않습니다. 받으려면 수준을 바꾸고 '디스코드 설정 저장'을 누르세요.</div>{% endif %}
+  {# 저장된 수준으로 판단한다: 테스트·지우기 뒤 조각의 v에는 저장 안 한 선택이 들어 있다(C68 리뷰) #}
+  {% if webhook_present and (saved_level if saved_level is defined else v.webhook_level) == 'off' %}<div class="notice warn">웹훅 주소는 저장돼 있지만 알림 수준이 '끔'이라 디스코드로는 아무것도 보내지 않습니다. 받으려면 수준을 바꾸고 '디스코드 설정 저장'을 누르세요.</div>{% endif %}
   <p class="small webhook-line">웹훅 주소: {% if webhook_present %}<span class="badge ok">등록됨</span>{% else %}<span class="muted">없음</span>{% endif %}
     <input type="password" name="value" form="webhook-save-form" autocomplete="off" spellcheck="false" aria-label="디스코드 웹훅 주소" placeholder="{{ '새 주소를 넣으면 바꿉니다(비우면 그대로)' if webhook_present else '웹훅 주소 붙여 넣기' }}"></p>
   <p class="small webhook-actions">
