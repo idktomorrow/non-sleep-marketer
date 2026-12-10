@@ -275,6 +275,8 @@ document.querySelectorAll('input[type=color][data-for]').forEach(function (picke
   var discordDirty = false;
   f.addEventListener('input', function (e) { if (e.target.form && e.target.form.id === 'webhook-save-form') discordDirty = true; });
   document.addEventListener('submit', function (e) { if (e.target.id === 'webhook-save-form') discordDirty = false; });
+  // htmx는 저장이 거절되면(400: 주소 형식·수준 틀림) 화면을 안 바꾸고 친 값을 폼에 남기므로, 내려 둔 표시를 되살린다(C68)
+  document.body.addEventListener('htmx:afterRequest', function (e) { if (e.detail.elt && e.detail.elt.id === 'webhook-save-form' && !e.detail.successful) discordDirty = true; });
   window.addEventListener('beforeunload', function (e) { if (dirty || discordDirty) { e.preventDefault(); e.returnValue = ''; } });
 })();
 </script>

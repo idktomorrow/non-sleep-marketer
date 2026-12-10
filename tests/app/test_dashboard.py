@@ -945,3 +945,34 @@ def test_run_now_interrupted_job_does_not_notify(env) -> None:
     env["state"].run_job_now = lambda name: _run_now(lambda: JobResult(name, ok=False))
     _post(env, "/jobs/publish/run")
     assert sent and sent[-1][1] == "warn"
+
+
+# ---------------------------------------------------------------- 디스코드 정리(C68)
+
+OFF_NOTICE = "웹훅 주소는 저장돼 있지만 알림 수준이 '끔'이라"
+
+
+def test_settings_revives_discord_dirty_after_rejected_save_c68(hook_env) -> None:
+    html = hook_env["client"].get("/settings").text
+    line = next(ln for ln in html.splitlines() if "htmx:afterRequest" in ln)
+    assert "webhook-save-form" in line and "!e.detail.successful" in line
+    assert "discordDirty = true" in line
+
+
+def test_off_level_with_url_shows_notice_c68(hook_env) -> None:
+    from nsm.config.secrets import WEBHOOK_SECRET
+
+    hook_env["state"].secrets.set(WEBHOOK_SECRET, FAKE_HOOK)
+    assert hook_env["holder"]["cfg"].settings.webhook_level == "off"
+    assert OFF_NOTICE in hook_env["client"].get("/settings").text
+    # 저장 뒤 조각에도 같은 안내
+    r = _hx(hook_env, "/settings/webhook", webhook_section="1", webhook_level="off", value="")
+    assert OFF_NOTICE in r.text
+    r = _hx(hook_env, "/settings/webhook", webhook_section="1", webhook_level="warn", value="")
+    assert OFF_NOTICE not in r.text
+    assert OFF_NOTICE not in hook_env["client"].get("/settings").text
+
+
+def test_off_level_without_url_shows_no_notice_c68(env) -> None:
+    assert env["holder"]["cfg"].settings.webhook_level == "off"
+    assert OFF_NOTICE not in env["client"].get("/settings").text
