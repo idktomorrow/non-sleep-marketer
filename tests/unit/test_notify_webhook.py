@@ -257,3 +257,25 @@ def test_level_info_sends_all() -> None:
 
 def test_unknown_level_sends_nothing() -> None:
     assert _sent("loud") == []
+
+
+def test_old_entries_are_pruned_but_grouping_stays_c68(monkeypatch) -> None:
+    """묶기 시간이 지난 기록은 지워 _last가 끝없이 자라지 않는다(C68). 60초 안 같은 알림은 그대로 한 번."""
+    import nsm.adapters.notify.webhook as wh
+
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(wh.time, "monotonic", lambda: clock["t"])
+    post = FakePost()
+    n = _notifier(post)
+    for body in ("a", "b", "c"):
+        n.notify("게시 실패", body, "error")
+    assert len(n._last) == 3
+    clock["t"] += 30
+    n.notify("게시 실패", "a", "error")  # 60초 안: 묶임
+    assert len(post.calls) == 3
+    clock["t"] += n.min_interval_s
+    n.notify("게시 실패", "d", "error")
+    assert list(n._last) == [("게시 실패", "d")]
+    assert len(post.calls) == 4
+    n.notify("게시 실패", "d", "error")  # 방금 보낸 것은 여전히 묶임
+    assert len(post.calls) == 4

@@ -104,7 +104,7 @@ class WebhookNotifier:
         self.min_interval_s = min_interval_s
         self.post = post or _default_post
         self.background = background
-        self._last: dict[str, float] = {}
+        self._last: dict[tuple[str, str], float] = {}
         self._lock = threading.Lock()
 
     def notify(self, title: str, body: str, level: str) -> None:
@@ -124,6 +124,9 @@ class WebhookNotifier:
         with self._lock:
             if now - self._last.get(key, -1e9) < self.min_interval_s:
                 return
+            # 묶기 시간이 지난 항목은 지운다(C68): 본문에 시각·글 주소가 들어가면 키가 매번 달라 몇 달 켜 두면 계속 자란다
+            for k in [k for k, t in self._last.items() if now - t >= self.min_interval_s]:
+                del self._last[k]
             self._last[key] = now
         # 주소(keyring)는 보내는 스레드에서 한 번만 읽는다: 작업 스레드를 붙잡지 않게
         if self.background:

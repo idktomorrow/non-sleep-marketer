@@ -26,7 +26,6 @@ BACKUP_COPY = "backup_copy_dir"  # 백업 복사 폴더(C49). 비우면 끔
 CATCH_UP_MARK = "catch_up_form"  # 따라잡기 체크 칸이 있는 폼(C40). 없으면(옛 폼) 지금 값을 지킨다
 # 디스코드 절이 있는 폼(C63). 키 칸이 없는 화면(can_keys=False)·옛 폼은 지금 값을 지킨다
 WEBHOOK_MARK = "webhook_section"
-WEBHOOK_FIELDS = ("webhook_level",)
 # 디스코드로 보낼 알림 수준(C65): (값, 화면 문구). 템플릿은 이 순서로 선택 상자를 그린다(Jinja 전역)
 WEBHOOK_LEVELS = (
     ("off", "끔"),

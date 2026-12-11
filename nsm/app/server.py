@@ -875,12 +875,13 @@ def create_app(state: AppState) -> FastAPI:
         if response_kind(request) != "htmx":
             return back(f"/settings?webhook={msg}#alerts")
         v = form_values(state.get_config())
+        saved_level = v["webhook_level"]  # "끔" 안내는 저장된 수준으로 판단한다(C68 리뷰)
         if unsaved:
             v["webhook_level"] = unsaved["webhook_level"]
         return templates.TemplateResponse(
             request,
             "settings_discord.html",
-            {"webhook_present": present, "v": v, "webhook_msg": msg},
+            {"webhook_present": present, "v": v, "webhook_msg": msg, "saved_level": saved_level},
         )
 
     @app.post("/settings/webhook", dependencies=[Depends(check_csrf)])
