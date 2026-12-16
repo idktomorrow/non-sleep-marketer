@@ -18,7 +18,9 @@ from typing import Any
 
 from nsm.adapters.platforms.aside_common import (
     JS_ASSERT_HANDLE,
+    AccountMismatchError,
     AsideAdapterBase,
+    LoginRequiredError,
     PlatformError,
     RateLimitedError,
     check_upload_paths,
@@ -46,6 +48,8 @@ CARD_RATIO = 0.8  # 4:5
 RATIO_TOLERANCE = 0.03
 # 게시 뒤 프로필에서 글을 찾는 최대 시간(3초 간격, C67: 한 번 → 반복, threads.py와 같은 값)
 FIND_AFTER_POST_MS = 90_000
+# 이 오류로 게시 뒤 확인을 끝냈으면 두 번째 확인을 하지 않는다(다시 열수록 나빠짐, C69 리뷰)
+_STOP_CODES = ("ratelimit", "login", "mismatch")
 
 JS_IG = (
     JS_ASSERT_HANDLE
@@ -263,7 +267,8 @@ try {
     + r"""  if (mine) return { code: mine.code, ratio: mine.ratio, posted: true };
   return { code: '', posted: true, page: await evidence() };
 } catch (e) {
-  return { code: '', posted: 'unknown', note: String((e && e.message) || e).slice(0, 200), page: await evidence() };
+  // 반복을 끝낸 오류 종류(요청 제한·로그인·계정 불일치)를 알려 Python이 두 번째 확인을 건너뛰게 한다(C69 리뷰)
+  return { code: '', posted: 'unknown', stop: (e && e.code) || '', note: String((e && e.message) || e).slice(0, 200), page: await evidence() };
 }
 """
 )
@@ -660,9 +665,15 @@ class InstagramAdapter(AsideAdapterBase):
             log.warning(
                 "인스타그램: 지난 시도에서 이미 올라간 글을 찾아 다시 올리지 않음(%s)", code
             )
-        if not code and args["probe"] and data.get("posted") in (True, "unknown"):
-            # 게시 버튼은 눌렀는데 120초 안에 글을 못 찾음: 확인만 하는 호출을 한 번 더 한다(C69, ADR 0078 개정 2)
-            v = self._verify(args)
+        if (
+            not code
+            and args["probe"]
+            and data.get("posted") in (True, "unknown")
+            and data.get("stop") not in _STOP_CODES
+        ):
+            # 게시 버튼은 눌렀는데 120초 안에 글을 못 찾음: 확인만 하는 호출을 한 번 더 한다(C69, ADR 0078 개정 2).
+            # 첫 호출이 요청 제한·로그인·계정 불일치로 끝났으면 다시 열수록 나빠지니 하지 않는다(리뷰)
+            v = self._verify(args, data)
             if v.get("code"):
                 code = v["code"]
                 log.info("인스타그램: 게시 뒤 두 번째 확인에서 글을 찾음(%s)", code)
@@ -690,10 +701,19 @@ class InstagramAdapter(AsideAdapterBase):
             )
         return PublishResult(external_id=code, url=f"{BASE}/p/{code}/")
 
-    def _verify(self, args: dict) -> dict:
-        """게시 확인 2차 호출. 요청 제한·로그인 같은 `PlatformError`는 그대로 올린다(재시도가 처리)."""
+    def _verify(self, args: dict, first: dict) -> dict:
+        """게시 확인 2차 호출. 요청 제한·로그인·계정 불일치는 그대로 올린다(재시도가 처리).
+
+        그 밖의 오류(화면 요소 없음 등)는 '확인 실패'(일시적)로 바꾼다. 글은 이미 올라갔을 수 있어
+        `ui_changed`로 게시를 포기하면 안 된다: 재시도의 멱등 확인이 글을 찾는다(리뷰). 증거는 첫 호출 화면."""
         keys = ("probe", "since")
-        v = self._run(_VERIFY, {**{k: args[k] for k in keys}, "find_ms": FIND_AFTER_POST_MS})
+        try:
+            v = self._run(_VERIFY, {**{k: args[k] for k in keys}, "find_ms": FIND_AFTER_POST_MS})
+        except (RateLimitedError, LoginRequiredError, AccountMismatchError):
+            raise
+        except AdapterError as e:
+            log.warning("인스타그램: 게시 뒤 두 번째 확인이 실패함(%s)", type(e).__name__)
+            raise self._unverified(first) from e
         return v if isinstance(v, dict) else {}
 
     def delete_post(self, external_id: str) -> None:

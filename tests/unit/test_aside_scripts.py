@@ -154,3 +154,10 @@ def test_instagram_verify_script_reuses_find_loop_c69() -> None:
     assert "return { code: '', page:" in js and "nsmEvidence()" in js
     # 같은 문자열을 _PUBLISH와 나눠 쓴다
     assert instagram._JS_FIND_LOOP in js and instagram._JS_FIND_LOOP in instagram._PUBLISH
+
+
+def test_instagram_publish_reports_stop_code_c69() -> None:
+    """리뷰: 바깥 catch가 반복을 끝낸 오류 종류를 돌려줘 Python이 두 번째 확인을 건너뛸 수 있다."""
+    js = instagram._PUBLISH
+    tail = js[js.rindex("} catch (e) {") :]
+    assert "posted: 'unknown', stop: (e && e.code) || ''" in tail

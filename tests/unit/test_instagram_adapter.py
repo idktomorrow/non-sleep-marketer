@@ -479,3 +479,36 @@ def test_second_verify_rate_limit_is_raised_as_is_c69(tmp_path, clock) -> None: 
     with pytest.raises(RateLimitedError):
         a.publish(_post(media))
     assert len(a.repl.calls) == 2
+
+
+@pytest.mark.parametrize("code", ["ui", "page", "script"])
+def test_second_verify_other_error_stays_transient_c69(tmp_path, clock, code) -> None:
+    """리뷰: 게시를 누른 뒤의 화면 오류를 ui_changed로 올리면 게시를 포기한다(글은 이미 올라감).
+    '확인 실패'(일시적)로 바꿔 재시도의 멱등 확인이 찾게 하고, 증거는 첫 호출 화면."""
+    replies = Replies([{"posted": True, "code": "", "page": _PAGE1}, AsideError("x", code=code)])
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    assert ei.value.kind == "transient" and "게시를 확인하지 못함" in str(ei.value)
+    assert _evidence_text(ei.value) == "첫 호출 화면"
+
+
+@pytest.mark.parametrize(
+    ("code", "exc"), [("login", LoginRequiredError), ("mismatch", AccountMismatchError)]
+)
+def test_second_verify_login_errors_are_raised_as_is_c69(tmp_path, clock, code, exc) -> None:
+    replies = Replies([{"posted": True, "code": ""}, AsideError("x", code=code)])
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with pytest.raises(exc):
+        a.publish(_post(media))
+
+
+@pytest.mark.parametrize("stop", ["ratelimit", "login", "mismatch"])
+def test_no_second_verify_after_stop_error_c69(tmp_path, clock, stop) -> None:
+    """리뷰: 첫 호출의 확인이 요청 제한·로그인·계정 불일치로 끝났으면 다시 열지 않는다(예전처럼 확인 실패)."""
+    first = {"posted": "unknown", "code": "", "stop": stop, "page": _PAGE1}
+    a, media = _adapter(tmp_path, clock, data=Replies([first]))
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    assert len(a.repl.calls) == 1
+    assert ei.value.kind == "transient" and _evidence_text(ei.value) == "첫 호출 화면"
