@@ -13,6 +13,7 @@ from typing import Any
 PLATFORMS = {"instagram": "인스타그램", "threads": "스레드", "naver_blog": "네이버 블로그"}
 TEMPLATES = {"info": "정보형", "list": "리스트형", "compare": "비교형"}
 SEP = " · "
+MAX_ERRORS_SHOWN = 4  # 실행 기록 요약에 적는 오류 수(넘치면 "외 N건", C69)
 
 
 def _n(counts: dict[str, Any], key: str) -> int:
@@ -260,7 +261,11 @@ def describe(
             parts.extend(map(str, extra))
     text = SEP.join(p for p in parts if p) or "바뀐 것 없음"
     if errors:
-        text += f"{SEP}오류 {len(errors)}건: {errors[0]}"
+        # 오류는 전부 적는다(C69: 2번째 스레드 오류가 장애 화면에서만 보였다). 끝없이 길어지지 않게 앞 몇 건만
+        shown = SEP.join(errors[:MAX_ERRORS_SHOWN])
+        if len(errors) > MAX_ERRORS_SHOWN:
+            shown += f"{SEP}외 {len(errors) - MAX_ERRORS_SHOWN}건"
+        text += f"{SEP}오류 {len(errors)}건: {shown}"
     return text
 
 
@@ -290,8 +295,13 @@ def friendly_error(err: str) -> str:
 
 
 def readable_error_tail(text: str) -> str:
-    """ "… · 오류 n건: <오류>" 줄의 오류 부분만 friendly_error로(화면용)."""
-    return _ERR_TAIL.sub(lambda e: e.group(1) + friendly_error(e.group(2)), text, count=1)
+    """ "… · 오류 n건: <오류> · <오류> · 외 n건" 줄의 오류 부분만 friendly_error로(화면용).
+    오류마다 따로 다듬는다(C69): `_PLATFORM`은 맨 앞만 보므로 통째로 넘기면 둘째 오류가 영어로 남는다."""
+
+    def tidy(e: re.Match[str]) -> str:
+        return e.group(1) + SEP.join(friendly_error(x) for x in e.group(2).split(SEP))
+
+    return _ERR_TAIL.sub(tidy, text, count=1)
 
 
 # 예전 형식: "reply: new=0, auto_replied=0, rate_limited=['…'] / 오류 1건: …" 또는 "publish: 건너뜀 (…)"

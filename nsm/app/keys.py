@@ -8,12 +8,15 @@
   새 키를 저장하면 옛 날짜는 지우고 이번 날짜만 남긴다. 키를 지우면 날짜·알림·자동 확인 상태도 지운다.
   저장·"확인" 결과는 `key_check`에 바로 적어 첫 화면의 옛 오류 배너가 바로 사라지게 한다.
 - 새 키 저장 문구는 만료일을 적었는지·안 적었는지·옛 날짜를 지웠는지 나눠 보여 준다(C54).
+- Claude 키를 저장하거나 "확인"이 통과하면, 오늘 원고 만들기가 키 문제로 실패한 채 성공이 없을 때 바로 다시
+  돌린다(C69, ADR 0077 개정 1). 12-13: 00:55 키 만료로 실패, 01:09 새 키 저장, 그날 원고 0건.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from concurrent.futures import Future
 from datetime import date
 from typing import Any
 from urllib.parse import urlencode
@@ -23,6 +26,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException
 from fastapi.responses import RedirectResponse
 
 from nsm.config.secrets import CHECK_TEXT, KEY_NAMES, KEY_USES, KEYS, SecretStore
+from nsm.domain.policy import local_day_bounds
 from nsm.engine import key_watch
 
 log = logging.getLogger(__name__)
@@ -30,6 +34,11 @@ log = logging.getLogger(__name__)
 KEY_LABELS = KEY_NAMES  # 설정 화면에 보이는 이름(마법사와 같은 원본, nsm/config/secrets.py)
 MIN_KEY_LEN = 20
 CHECK_TIMEOUT_S = 10.0
+RERUN_KEY = "anthropic_api_key"  # 원고 만들기(generate)를 쓰는 키
+RERUN_NOTE = "오늘 원고 만들기를 다시 돌립니다"
+RETRY_LATER_TEXT = (
+    "API 장애"  # summary.py "API 장애로 다음 실행에 계속"(성공으로 끝난 실행의 멈춘 이유)
+)
 
 
 def _request(name: str, key: str) -> tuple[str, dict[str, str]]:
@@ -82,8 +91,15 @@ def check_text(result: str, status: int | None) -> str:
     )
 
 
-def _saved_msg(label: str, new_date: date | None, old_date: date | None) -> str:
-    """새 키 저장 결과 문구(C54). 만료일을 어떻게 처리했는지 세 갈래로 보여 준다."""
+def _saved_msg(
+    label: str, new_date: date | None, old_date: date | None, rerun: bool = False
+) -> str:
+    """새 키 저장 결과 문구(C54). 만료일 처리 세 갈래에, 오늘 원고 만들기를 다시 돌렸으면 그 안내를 붙인다(C69)."""
+    msg = _saved_date_msg(label, new_date, old_date)
+    return f"{msg}. {RERUN_NOTE}" if rerun else msg
+
+
+def _saved_date_msg(label: str, new_date: date | None, old_date: date | None) -> str:
     if new_date is not None and new_date == old_date:
         # 미리 채워진 옛 날짜가 그대로 왔다: 옛 키의 날짜라 버렸다고 알린다
         return (
@@ -122,7 +138,28 @@ def key_status(secrets: SecretStore | None) -> list[dict[str, Any]]:
     return out
 
 
-def install_keys_routes(app: FastAPI, state: Any, check_csrf: Callable[..., Any]) -> None:
+def generate_failed_today(repo: Any, now: Any, tz: str) -> bool:
+    """오늘(현지 자정 이후) 원고 만들기가 성공한 적 없이, 마지막 실행이 실패했거나 API 장애로 멈췄나(C69).
+
+    어제 실패가 오늘 새벽 키 저장에 잘못 걸리지 않게 마지막 실행의 시작 시각이 오늘인지도 본다."""
+    start, _ = local_day_bounds(now, tz)
+    if repo.runs_since("generate", start) > 0:
+        return False
+    last = next((r for r in repo.latest_runs(days=2) if r["job"] == "generate"), None)
+    if last is None or last["started_at"] is None or last["started_at"] < start:
+        return False
+    return not last["ok"] or RETRY_LATER_TEXT in (last["message"] or "")
+
+
+def install_keys_routes(
+    app: FastAPI,
+    state: Any,
+    check_csrf: Callable[..., Any],
+    track: Callable[[str, Future, str], None] | None = None,
+    running: Callable[[str], bool] | None = None,
+) -> None:
+    """track·running: server.py의 "지금 실행" 추적 헬퍼(C69). 없으면(테스트) 다시 돌린 실행을 추적하지 않는다."""
+
     def _redirect(**q: str) -> RedirectResponse:
         return RedirectResponse(f"/settings?{urlencode(q)}#api-keys", status_code=303)
 
@@ -145,6 +182,27 @@ def install_keys_routes(app: FastAPI, state: Any, check_csrf: Callable[..., Any]
             key_watch.record_check(state.repo, name, result, state.clock.now())
         else:
             key_watch.clear_check(state.repo, name)
+
+    def _rerun_generate(name: str, result: str) -> bool:
+        """Claude 키가 통과했고 오늘 원고 만들기가 실패한 채면 다시 돌린다(C69). 돌렸으면 True.
+        반드시 `_changed()` 뒤에 부른다: 같은 작업 스레드 대기열에서 새 키 부품 교체가 먼저 끝난다."""
+        if state.rerun_generate is None or name != RERUN_KEY or result != "ok":
+            return False
+        if running is not None and running("generate"):
+            return False  # 이미 돌고 있다(저장 직후 "확인"을 눌러도 두 번 돌지 않게)
+        try:
+            if not generate_failed_today(
+                state.repo, state.clock.now(), state.get_config().settings.timezone
+            ):
+                return False
+        except Exception as e:  # noqa: BLE001  기록을 못 읽어도 저장은 성공이다
+            log.warning("원고 만들기 재실행 판단 실패: %s", type(e).__name__)
+            return False
+        fut = state.rerun_generate()
+        if track is not None:
+            track("generate", fut, "키 갱신 뒤")
+        log.info("Claude 키 갱신 뒤 오늘 원고 만들기를 다시 돌림")
+        return True
 
     def _check(name: str, found: tuple[str, int | None] | None = None) -> dict[str, str]:
         result, status = found or _verify(name, state.secrets.get(name))
@@ -206,13 +264,18 @@ def install_keys_routes(app: FastAPI, state: Any, check_csrf: Callable[..., Any]
         if new_date is not None and new_date != old_date:
             key_watch.set_expiry(state.repo, name, new_date)
         _record(name, found[0])
-        return _redirect(key_msg=_saved_msg(label, new_date, old_date), **_check(name, found))
+        rerun = _rerun_generate(name, found[0])
+        return _redirect(
+            key_msg=_saved_msg(label, new_date, old_date, rerun), **_check(name, found)
+        )
 
     @app.post("/settings/keys/{name}/check", dependencies=[Depends(check_csrf)])
     def verify_key(name: str) -> RedirectResponse:
         _known(name)
         q = _check(name)
         _record(name, q["key_check_code"])
+        if _rerun_generate(name, q["key_check_code"]):
+            q["key_msg"] = f"{KEY_LABELS.get(name, name)} 키가 정상입니다. {RERUN_NOTE}"
         return _redirect(**q)
 
     @app.post("/settings/keys/{name}/delete", dependencies=[Depends(check_csrf)])

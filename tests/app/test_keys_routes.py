@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import Future
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -254,3 +256,118 @@ def test_failed_delete_is_not_reported_as_deleted(env) -> None:
     r = _post(env, "/settings/keys/gemini_api_key/delete")
     assert "지우지 못했습니다" in _page(env, r)
     assert env["changed"] == []
+
+
+# --- C69: 키 저장·확인 뒤 오늘 실패한 원고 만들기 자동 재실행 --------------------------------
+
+
+def _gen_run(env, ok: bool, message: str = "") -> None:
+    repo = env["state"].repo
+    repo.finish_run(repo.start_run("generate"), ok, message)
+
+
+def _rerun_env(env):
+    """순서를 한 목록에 적는다: 키 부품 교체(changed) 뒤에 재실행(rerun)이어야 새 키로 돈다."""
+    events: list[str] = []
+    state = env["state"]
+    state.on_secrets_changed = lambda: events.append("changed")
+
+    def rerun():
+        events.append("rerun")
+        return _run_now(lambda: None)
+
+    state.rerun_generate = rerun
+    return events
+
+
+def test_claude_key_save_reruns_failed_generate_c69(env) -> None:  # (7)
+    events = _rerun_env(env)
+    _gen_run(
+        env, False, "새 원고 없음(상한 4, API 장애로 다음 실행에 계속) · 오류 1건: 생성 실패: 키"
+    )
+    r = _post(env, "/settings/keys/anthropic_api_key", value=KEY)
+    assert events == ["changed", "rerun"]
+    html = _page(env, r)
+    assert "Claude 키를 저장했습니다" in html and "오늘 원고 만들기를 다시 돌립니다" in html
+    run = env["state"].manual_runs[-1]
+    assert (run.name, run.detail) == ("generate", "키 갱신 뒤")
+
+
+def test_success_with_api_outage_message_still_counts_as_success_c69(env) -> None:
+    """원고를 1건이라도 만들고 API 장애로 멈춘 실행은 성공(ok)이라 (b)에 걸린다: 다시 돌리지 않는다.
+    원고 0건이면 실패(ok=False)로 적혀 (c)의 실패 갈래로 다시 돈다(12-13 건)."""
+    from nsm.app.keys import generate_failed_today
+
+    st = env["state"]
+    _gen_run(env, True, "새 원고 1건(상한 4, API 장애로 다음 실행에 계속)")
+    assert not generate_failed_today(st.repo, st.clock.now(), "Asia/Seoul")
+    st.repo.db.execute("UPDATE run_logs SET ok = false")
+    assert generate_failed_today(st.repo, st.clock.now(), "Asia/Seoul")
+
+
+def test_successful_generate_today_means_no_rerun_c69(env) -> None:  # (8)
+    events = _rerun_env(env)
+    _gen_run(env, False, "생성 실패")
+    env["state"].clock.advance(minutes=10)
+    _gen_run(env, True, "새 원고 1건")
+    env["state"].clock.advance(minutes=10)
+    _gen_run(env, False, "생성 실패")
+    r = _post(env, "/settings/keys/anthropic_api_key", value=KEY)
+    assert events == ["changed"]
+    assert "다시 돌립니다" not in _page(env, r)
+
+
+@pytest.mark.parametrize("yesterday", [False, True])
+def test_no_generate_today_means_no_rerun_c69(env, yesterday) -> None:  # (9)
+    events = _rerun_env(env)
+    clock = env["state"].clock
+    if yesterday:
+        now = clock.now()
+        clock.set(now.replace(hour=0, minute=30) - timedelta(hours=1))  # 어제 23:30(현지)
+        _gen_run(env, False, "생성 실패")
+        clock.set(now.replace(hour=0, minute=40))  # 오늘 새벽 00:40에 키 저장
+    _post(env, "/settings/keys/anthropic_api_key", value=KEY)
+    assert events == ["changed"]
+
+
+def test_gemini_key_save_never_reruns_c69(env) -> None:  # (10)
+    events = _rerun_env(env)
+    _gen_run(env, False, "생성 실패")
+    _post(env, "/settings/keys/gemini_api_key", value=GEMINI + "D")
+    _post(env, "/settings/keys/gemini_api_key/check")
+    assert "rerun" not in events
+
+
+def test_save_works_without_rerun_hook_c69(env) -> None:  # (11)
+    _gen_run(env, False, "생성 실패")
+    assert env["state"].rerun_generate is None
+    r = _post(env, "/settings/keys/anthropic_api_key", value=KEY)
+    assert r.status_code == 303
+    html = _page(env, r)
+    assert "Claude 키를 저장했습니다" in html and "다시 돌립니다" not in html
+    assert env["secrets"].get("anthropic_api_key") == KEY
+
+
+def test_check_button_reruns_once_c69(env) -> None:  # (12)
+    events = _rerun_env(env)
+    env["secrets"].set("anthropic_api_key", KEY)
+    _gen_run(env, False, "생성 실패")
+    pending: Future = Future()  # 끝나지 않은 실행(작업 스레드에서 도는 중)
+    env["state"].rerun_generate = lambda: (events.append("rerun"), pending)[1]
+    r = _post(env, "/settings/keys/anthropic_api_key/check")
+    assert events == ["rerun"]
+    html = _page(env, r)
+    assert "Claude 키가 정상입니다. 오늘 원고 만들기를 다시 돌립니다" in html
+    # 아직 도는 중: 저장 직후 "확인"을 또 눌러도 두 번 돌지 않는다
+    _post(env, "/settings/keys/anthropic_api_key/check")
+    assert events == ["rerun"]
+    pending.set_result(None)
+
+
+def test_check_button_invalid_key_never_reruns_c69(env) -> None:
+    events = _rerun_env(env)
+    env["secrets"].set("anthropic_api_key", KEY)
+    _gen_run(env, False, "생성 실패")
+    env["state"].check_key = lambda name, value: ("invalid", 401)
+    _post(env, "/settings/keys/anthropic_api_key/check")
+    assert events == []

@@ -136,3 +136,21 @@ def test_instagram_post_metrics_returns_screen_text_when_no_number_c67() -> None
     assert "t2 = ready || (await read());" in js
     # 숫자를 기다리는 20초 대기는 그대로(느린 로딩에서 진짜 숫자를 놓치지 않게)
     assert js.index("const ready = await nsmUntil(") < js.index("t2 = ready || (await read());")
+
+
+def test_instagram_verify_script_reuses_find_loop_c69() -> None:
+    js = instagram._VERIFY
+    # _PUBLISH처럼 로그인·핸들 확인 뒤 프로필에서 찾는다(업로드·게시 단계는 없다)
+    assert js.index("nsmAssertHandle(pg, readHandle)") < js.index("const findOnce")
+    assert "setInputFiles" not in js and "'공유하기'" not in js
+    loop = js[js.index("const wait = Math.min(ARGS.find_ms") : js.index("if (mine) return")]
+    assert "Math.min(ARGS.find_ms, nsmLeft() - 25000)" in loop
+    assert "nsmLeft() > 25000 ? await findOnce() : null" in loop  # 회차 가드
+    find_once = _between(js, "const findOnce", "\n  };")
+    assert "['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e" in find_once
+    # 프로필·글 페이지 goto는 마감 기반 시간 제한(JS_IG 공통)
+    assert "{ timeout: Math.max(1000, Math.min(30000, nsmLeft() - 10000)) }" in js
+    assert "return { code: mine.code, ratio: mine.ratio }" in js
+    assert "return { code: '', page:" in js and "nsmEvidence()" in js
+    # 같은 문자열을 _PUBLISH와 나눠 쓴다
+    assert instagram._JS_FIND_LOOP in js and instagram._JS_FIND_LOOP in instagram._PUBLISH

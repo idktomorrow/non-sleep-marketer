@@ -174,6 +174,20 @@ return { me };
 """
 )
 
+# 게시 뒤 프로필에서 내 글을 찾는 반복(C67). _PUBLISH와 _VERIFY가 같은 문자열을 쓴다(C69).
+# 회차 안 예외(글이 안 열림·화면 요소 없음·시간 초과)는 그 회차만 '못 찾음'으로 본다(스레드 makeChecker와 같은 규칙).
+# 요청 제한·로그인·계정 불일치는 다시 열수록 나빠지니 삼키지 않고 반복을 끝낸다(C67 리뷰).
+# 글 하나를 여는 데 약 10초. 못 찾았을 때 증거를 찍을 25초는 남긴다(120초 강제 종료 전에).
+_JS_FIND_LOOP = r"""  const findOnce = async () => {
+    try { return await findMine(pg, 2); } catch (e) {
+      if (e && ['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e;
+      return null;
+    }
+  };
+  const wait = Math.min(ARGS.find_ms, nsmLeft() - 25000);
+  const mine = ARGS.probe && wait > 0 ? await nsmUntil(async () => (nsmLeft() > 25000 ? await findOnce() : null), wait, 3000) : null;
+"""
+
 _PUBLISH = (
     JS_IG
     + r"""
@@ -243,22 +257,29 @@ try {
   // 게시 직후 프로필 격자는 바로 안 바뀔 수 있다(12-03·12-08: 머리만 뜨고 글 격자가 없어 한 번 보고 포기).
   // find_ms 예산 안에서 3초 간격으로 다시 찾는다(C67, ADR 0078 개정 1). "공유되었습니다" 뒤에는 업로드가 끝나 있어
   // 같은 탭을 프로필로 옮겨도 된다(스레드와 달리 확인 탭을 따로 열지 않음).
-  // 회차 안 예외(글이 안 열림·화면 요소 없음·시간 초과)는 그 회차만 '못 찾음'으로 본다(스레드 makeChecker와 같은 규칙).
-  // 요청 제한·로그인·계정 불일치는 다시 열수록 나빠지니 삼키지 않고 반복을 끝낸다(바깥 catch → 지금처럼 'unknown', C67 리뷰)
-  const findOnce = async () => {
-    try { return await findMine(pg, 2); } catch (e) {
-      if (e && ['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e;
-      return null;
-    }
-  };
-  // 글 하나를 여는 데 약 10초. 못 찾았을 때 증거를 찍을 25초는 남긴다(120초 강제 종료 전에).
-  const wait = Math.min(ARGS.find_ms, nsmLeft() - 25000);
-  const mine = ARGS.probe && wait > 0 ? await nsmUntil(async () => (nsmLeft() > 25000 ? await findOnce() : null), wait, 3000) : null;
-  if (mine) return { code: mine.code, ratio: mine.ratio, posted: true };
+  // 회차 규칙은 _JS_FIND_LOOP. 여기서 못 찾으면 Python이 _VERIFY로 한 번 더 확인한다(C69)
+"""
+    + _JS_FIND_LOOP
+    + r"""  if (mine) return { code: mine.code, ratio: mine.ratio, posted: true };
   return { code: '', posted: true, page: await evidence() };
 } catch (e) {
   return { code: '', posted: 'unknown', note: String((e && e.message) || e).slice(0, 200), page: await evidence() };
 }
+"""
+)
+
+# 게시 확인 2차 호출(C69, ADR 0078 개정 2). Aside repl 한 번은 120초 제한이라 업로드·"공유되었습니다" 대기가 길면
+# _PUBLISH 안의 반복 확인에 몇 초만 남는다(12-14: 증거가 시작 약 107초째). 확인만 하는 새 호출로 자기 예산을 다시 받는다.
+# 여는 방식은 _PUBLISH와 같다(로그인·핸들 확인). 요청 제한·로그인·계정 불일치는 그대로 던진다(Python이 그 오류로 올림).
+_VERIFY = (
+    JS_IG
+    + r"""
+const pg = await nsmOpen('https://www.instagram.com/');
+await nsmAssertHandle(pg, readHandle);
+"""
+    + _JS_FIND_LOOP
+    + r"""if (mine) return { code: mine.code, ratio: mine.ratio };
+return { code: '', page: (nsmLeft() > 6000 ? await nsmEvidence().catch(() => null) : null) };
 """
 )
 
@@ -639,6 +660,16 @@ class InstagramAdapter(AsideAdapterBase):
             log.warning(
                 "인스타그램: 지난 시도에서 이미 올라간 글을 찾아 다시 올리지 않음(%s)", code
             )
+        if not code and args["probe"] and data.get("posted") in (True, "unknown"):
+            # 게시 버튼은 눌렀는데 120초 안에 글을 못 찾음: 확인만 하는 호출을 한 번 더 한다(C69, ADR 0078 개정 2)
+            v = self._verify(args)
+            if v.get("code"):
+                code = v["code"]
+                log.info("인스타그램: 게시 뒤 두 번째 확인에서 글을 찾음(%s)", code)
+                data = v
+            else:
+                # 두 번째 호출이 화면을 못 담았으면 첫 호출의 증거를 남긴다
+                raise self._unverified(v if isinstance(v.get("page"), dict) else data)
         if not code:
             if args["probe"]:
                 # 프로필에서 글을 못 찾음: 재시도로 돌린다. 재시도는 게시 전 멱등 확인이 중복을 막는다(C43)
@@ -658,6 +689,12 @@ class InstagramAdapter(AsideAdapterBase):
                 code,
             )
         return PublishResult(external_id=code, url=f"{BASE}/p/{code}/")
+
+    def _verify(self, args: dict) -> dict:
+        """게시 확인 2차 호출. 요청 제한·로그인 같은 `PlatformError`는 그대로 올린다(재시도가 처리)."""
+        keys = ("probe", "since")
+        v = self._run(_VERIFY, {**{k: args[k] for k in keys}, "find_ms": FIND_AFTER_POST_MS})
+        return v if isinstance(v, dict) else {}
 
     def delete_post(self, external_id: str) -> None:
         """포트에 없는 보조 동작: 계약 테스트가 남긴 글을 지운다."""
