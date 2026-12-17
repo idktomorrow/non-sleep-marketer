@@ -137,11 +137,12 @@ def test_fill_error_falls_back_to_insert_text_for_threads() -> None:
     assert r["log"] == ["click", "Control+A", "Backspace", "fill", "insertText"]
 
 
-def test_fill_error_falls_back_to_line_typing_for_instagram() -> None:
-    """바뀐 인스타그램 편집기(여러 줄 insertText는 첫 줄만)에서도 줄 단위 넣기는 전부 들어간다."""
-    r = _caption({"start": "", "fill": "throw", "keys": "first"}, lines=True)
+def test_instagram_retype_skips_fill_and_types_lines() -> None:
+    """리뷰: fill은 contenteditable에서 오류 없이 insertText 한 번으로 넣어 첫 줄만 남긴다. 인스타그램은
+    다시 넣을 때 fill을 건너뛰고 바로 줄 단위로 넣는다(바뀐 편집기: 여러 줄 한 번 넣기는 첫 줄만)."""
+    r = _caption({"start": FIRST_LINE, "fill": "first", "keys": "first"}, lines=True)
     assert r["ok"] and r["content"] == TEXT
-    assert r["log"][:4] == ["click", "Control+A", "Backspace", "fill"]
+    assert "fill" not in r["log"] and r["log"][:3] == ["click", "Control+A", "Backspace"]
     assert r["log"].count("Enter") == TEXT.count("\n")
 
 
@@ -373,7 +374,7 @@ const mk = (text, parent, hasHandle) => ({
   querySelector: (sel) => (sel.includes('/c/') ? null : sel.includes('href="/' + H + '/"') && hasHandle ? link : null),
 });
 const outer = mk(__OUTER__, null, true);
-const head = mk(H + '\n수정됨\n·\n5분', outer, true);
+const head = mk(__HEAD__, outer, true);
 const t = { innerText: '5분', parentElement: head, closest: () => null,
   getAttribute: (n) => (n === 'datetime' ? '2026-12-18T02:35:00.000Z' : null) };
 globalThis.document = {
@@ -389,9 +390,22 @@ return await postInfo(pg, 'DhBxQMEI4ak');
 """
 
 
-def test_edited_post_header_is_skipped_for_the_caption_box() -> None:
-    outer = "nonsleepmarketer\n수정됨\n·\n5분\n" + TEXT
-    body = IG.JS_IG + _EDITED.replace("__OUTER__", json.dumps(outer))
+def _edited(head: str, outer: str) -> str:
+    return IG.JS_IG + _EDITED.replace("__OUTER__", json.dumps(outer)).replace(
+        "__HEAD__", json.dumps(head)
+    )
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "nonsleepmarketer\n수정됨\n·\n5분",  # 2026-12-18 실제 모양(4줄)
+        "nonsleepmarketer\n수정됨 •\n5분",  # 점이 붙은 한 줄(리뷰)
+        "nonsleepmarketer\nEdited\n•\n5분",  # 영어 화면(리뷰)
+    ],
+)
+def test_edited_post_header_is_skipped_for_the_caption_box(head) -> None:
+    body = _edited(head, head + "\n" + TEXT)
     r = _run(body, {"handle": "nonsleepmarketer", "label": VIRTUAL_PERSON_TEXT})
     assert (
         PROBE in r["text"] and "출처: 커피 협회 안내문" in r["text"]
@@ -401,7 +415,7 @@ def test_edited_post_header_is_skipped_for_the_caption_box() -> None:
 
 def test_header_only_page_has_no_caption_text() -> None:
     outer = "nonsleepmarketer\n수정됨\n·\n5분"  # 본문 없는 수정 글: 바깥 칸도 머리 줄뿐
-    body = IG.JS_IG + _EDITED.replace("__OUTER__", json.dumps(outer))
+    body = _edited(outer, outer)
     r = _run(body, {"handle": "nonsleepmarketer", "label": VIRTUAL_PERSON_TEXT})
     assert r["text"] == "" and r["labeled"] is False
 

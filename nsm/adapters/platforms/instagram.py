@@ -131,7 +131,9 @@ async function postInfo(pg, code) {
         // 핸들·"수정됨"·"·"·시각 글자를 뺀 줄이 하나 이상 남는 칸만 캡션 칸으로 본다(머리면 바깥 칸으로 올라감)
         const lines = (box.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
         const when = (t.innerText || '').trim();
-        const rest = lines.filter(s => s !== handle && s !== '수정됨' && s !== '·' && s !== when);
+        // 구분 점(·•)만 있는 줄, "수정됨"/"Edited"(뒤에 점이 붙은 한 줄 포함)도 머리 줄로 본다(리뷰)
+        const headLine = (s) => s === handle || s === when || /^[·•]$/.test(s) || /^(수정됨|edited)\s*[·•]?$/i.test(s);
+        const rest = lines.filter(s => !headLine(s));
         if (box.querySelector('a[href="/' + handle + '/"]') && lines.length >= 3 && rest.length >= 1) {
           capText = box.innerText.replace(/\s+/g, ' ');
           capAt = t.getAttribute('datetime');

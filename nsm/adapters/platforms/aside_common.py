@@ -363,15 +363,18 @@ async function nsmEditableInfo(pg) {
   }).catch(() => '입력 칸 정보 못 읽음');
 }
 // findBox: 본문 칸을 (다시) 찾는 함수. 화면이 다시 그려지면 처음 찾은 칸이 바뀔 수 있다.
-// type: fill이 거절될 때 넣는 방식(기본 insertText 한 번, 인스타그램은 nsmTypeLines)
+// type: 다시 넣는 방식. 없으면 fill(거절되면 insertText 한 번, 스레드), 있으면 그것만(인스타그램 nsmTypeLines)
 async function nsmEnsureCaption(pg, findBox, type) {
   if (await nsmCaptionHas(await findBox())) return;
   const box = await findBox();
   await box.click();
   await pg.keyboard.press('Control+A');
   await pg.keyboard.press('Backspace');
-  try { await box.fill(ARGS.text); } catch (e) {
-    if (type) await type(pg, ARGS.text); else await pg.keyboard.insertText(ARGS.text);
+  // type이 있으면(인스타그램) fill을 건너뛰고 바로 그 방식으로 넣는다. Playwright fill은 contenteditable에서
+  // 오류 없이 insertText 한 번으로 넣어(첫 줄만 남는 바로 그 길) 거절 시 대체가 돌 일이 없다(C70 리뷰)
+  if (type) await type(pg, ARGS.text);
+  else {
+    try { await box.fill(ARGS.text); } catch (e) { await pg.keyboard.insertText(ARGS.text); }
   }
   await sleep(500);
   if (await nsmCaptionHas(await findBox())) return;

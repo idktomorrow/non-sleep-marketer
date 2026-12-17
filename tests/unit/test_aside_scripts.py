@@ -194,9 +194,9 @@ def test_caption_retype_and_stop_c70() -> None:
         "await box.click();",
         "press('Control+A')",
         "press('Backspace')",
-        "try { await box.fill(ARGS.text); } catch (e) {",
-        # 거절되면 넣는 방식: 인스타그램은 줄 단위(type=nsmTypeLines), 스레드는 기존 insertText 한 번
-        "if (type) await type(pg, ARGS.text); else await pg.keyboard.insertText(ARGS.text);",
+        # 인스타그램(type=nsmTypeLines)은 fill 없이 줄 단위로, 스레드는 fill(거절되면 insertText 한 번)
+        "if (type) await type(pg, ARGS.text);",
+        "try { await box.fill(ARGS.text); } catch (e) { await pg.keyboard.insertText(ARGS.text); }",
         "throw new NsmError('ui', '본문 칸에 글자가 들어가지 않아 공유하지 않음(' + (await nsmEditableInfo(pg))",
     ]
     pos = [retry.index(s) for s in seq]
