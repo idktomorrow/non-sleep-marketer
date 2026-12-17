@@ -170,8 +170,8 @@ def test_instagram_publish_reports_stop_code_c69() -> None:
 def test_instagram_caption_is_checked_before_threads_switch_and_share_c70() -> None:
     js = instagram._PUBLISH
     order = [
-        "await pg.keyboard.insertText(ARGS.text);",
-        "await nsmEnsureCaption(pg, captionBox);",
+        "await nsmTypeLines(pg, ARGS.text);",  # 줄 단위 넣기(2026-12-18 확인)
+        "await nsmEnsureCaption(pg, captionBox, nsmTypeLines);",
         "await threadsSwitch(true);",
         "clickDialogButton(pg, '공유하기')",
     ]
@@ -182,7 +182,7 @@ def test_instagram_caption_is_checked_before_threads_switch_and_share_c70() -> N
 
 def test_instagram_caption_box_prefers_named_field_c70() -> None:
     box = _between(instagram._PUBLISH, "const captionBox", "const cap = await captionBox();")
-    assert "/문구|caption/i" in box
+    assert "/문구|캡션|caption/i" in box  # "캡션 추가..."(2026-12-18 실제 이름)
     assert "aria-label" in box and "aria-placeholder" in box and "'placeholder'" in box
     assert "Math.max(0, es.findIndex(" in box  # 없으면 첫 칸
 
@@ -194,7 +194,9 @@ def test_caption_retype_and_stop_c70() -> None:
         "await box.click();",
         "press('Control+A')",
         "press('Backspace')",
-        "try { await box.fill(ARGS.text); } catch (e) { await pg.keyboard.insertText(ARGS.text); }",
+        "try { await box.fill(ARGS.text); } catch (e) {",
+        # 거절되면 넣는 방식: 인스타그램은 줄 단위(type=nsmTypeLines), 스레드는 기존 insertText 한 번
+        "if (type) await type(pg, ARGS.text); else await pg.keyboard.insertText(ARGS.text);",
         "throw new NsmError('ui', '본문 칸에 글자가 들어가지 않아 공유하지 않음(' + (await nsmEditableInfo(pg))",
     ]
     pos = [retry.index(s) for s in seq]
@@ -251,3 +253,32 @@ def test_instagram_scripts_pass_blank_flag_c70() -> None:
     assert "existing: true, blank: !!before.blank" in instagram._PUBLISH
     assert "posted: true, blank: !!mine.blank" in instagram._PUBLISH
     assert "{ code: mine.code, ratio: mine.ratio, blank: !!mine.blank }" in instagram._VERIFY
+
+
+def test_instagram_types_caption_line_by_line_c70() -> None:
+    js = instagram._PUBLISH
+    share = js[js.index("const cap = await captionBox();") : js.index("await threadsSwitch(true);")]
+    assert "insertText(ARGS.text)" not in share  # 여러 줄 한 번 넣기는 첫 줄만 남는다
+    lines = _between(aside_common.JS_CAPTION, "async function nsmTypeLines", "\n}")
+    assert "replace(/\\r\\n/g, '\\n').split('\\n')" in lines
+    assert "if (i > 0) await pg.keyboard.press('Enter');" in lines
+    assert "if (lines[i]) await pg.keyboard.insertText(lines[i]);" in lines
+
+
+def test_threads_keeps_single_insert_text_c70() -> None:
+    """스레드는 기존 insertText로 정상 동작한다: 1차 입력은 그대로, 본문 확인(앞+끝 줄)만 받는다."""
+    js = threads._PUBLISH
+    assert "await pg.keyboard.insertText(ARGS.text);" in js
+    assert "await nsmTypeLines(" not in js
+    assert (
+        "await nsmEnsureCaption(pg, async () => dlg.locator('[contenteditable=\"true\"]').first());"
+        in js
+    )
+
+
+def test_caption_check_reads_the_last_line_too_c70() -> None:
+    js = aside_common.JS_CAPTION
+    has = _between(js, "async function nsmCaptionHas", "\n}")
+    assert "t.includes(nsmCaptionWant()) && t.includes(nsmCaptionTail())" in has
+    tail = _between(js, "function nsmCaptionTail", "\n}")
+    assert "!x.startsWith('#')" in tail and "slice(0, 40)" in tail and "ls[ls.length - 1]" in tail

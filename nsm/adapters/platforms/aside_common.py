@@ -335,9 +335,25 @@ JS_CAPTION = r"""
 // probe는 해시태그 줄을 뺀 본문이라, 화면 글에 해시태그 줄이 끼어 있으면 그대로는 안 맞는다(C70 리뷰)
 const nsmBodyFold = (s) => String(s || '').split('\n').map(x => x.trim()).filter(x => x && !x.startsWith('#')).join(' ').replace(/\s+/g, ' ');
 function nsmCaptionWant() { return ARGS.probe || nsmBodyFold(ARGS.text).slice(0, 10); }
+// 마지막 줄(빈 줄·'#' 줄 뺀 마지막 줄, 보통 "출처: …")의 공백 접은 앞 40자. 앞만 보면 "첫 줄만 들어간" 칸을
+// 못 잡는다(2026-12-18 운영 수정 창에서 여러 줄 insertText가 첫 줄만 남김). 줄이 하나면 앞과 같은 줄이라 그대로 통과
+function nsmCaptionTail() {
+  const ls = String(ARGS.text || '').replace(/\r\n/g, '\n').split('\n').map(x => x.trim()).filter(x => x && !x.startsWith('#'));
+  return ls.length ? ls[ls.length - 1].replace(/\s+/g, ' ').slice(0, 40) : '';
+}
 async function nsmCaptionHas(box) {
-  const t = await box.evaluate(e => e.innerText).catch(() => '');
-  return nsmBodyFold(t).includes(nsmCaptionWant());
+  const t = nsmBodyFold(await box.evaluate(e => e.innerText).catch(() => ''));
+  return t.includes(nsmCaptionWant()) && t.includes(nsmCaptionTail());
+}
+// 줄 단위로 넣는다: 줄마다 insertText, 줄 사이는 Enter. 빈 줄은 insertText만 건너뛰고 Enter는 친다(문단 사이
+// 빈 줄 = Enter 두 번). 바뀐 인스타그램 편집기는 여러 줄을 insertText 한 번에 넣으면 첫 줄만 남긴다(C70, incidents/0018).
+// 2026-12-18 운영 계정 수정 창에서 이 방식으로 547자 본문(해시태그·출처 줄 포함)이 전부 들어간 것을 확인했다
+async function nsmTypeLines(pg, text) {
+  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) await pg.keyboard.press('Enter');
+    if (lines[i]) await pg.keyboard.insertText(lines[i]);
+  }
 }
 async function nsmEditableInfo(pg) {
   return await pg.evaluate(() => {
@@ -346,14 +362,17 @@ async function nsmEditableInfo(pg) {
     return '입력 칸 ' + es.length + '개: ' + labs.join(', ').slice(0, 200);
   }).catch(() => '입력 칸 정보 못 읽음');
 }
-// findBox: 본문 칸을 (다시) 찾는 함수. 화면이 다시 그려지면 처음 찾은 칸이 바뀔 수 있다
-async function nsmEnsureCaption(pg, findBox) {
+// findBox: 본문 칸을 (다시) 찾는 함수. 화면이 다시 그려지면 처음 찾은 칸이 바뀔 수 있다.
+// type: fill이 거절될 때 넣는 방식(기본 insertText 한 번, 인스타그램은 nsmTypeLines)
+async function nsmEnsureCaption(pg, findBox, type) {
   if (await nsmCaptionHas(await findBox())) return;
   const box = await findBox();
   await box.click();
   await pg.keyboard.press('Control+A');
   await pg.keyboard.press('Backspace');
-  try { await box.fill(ARGS.text); } catch (e) { await pg.keyboard.insertText(ARGS.text); }
+  try { await box.fill(ARGS.text); } catch (e) {
+    if (type) await type(pg, ARGS.text); else await pg.keyboard.insertText(ARGS.text);
+  }
   await sleep(500);
   if (await nsmCaptionHas(await findBox())) return;
   throw new NsmError('ui', '본문 칸에 글자가 들어가지 않아 공유하지 않음(' + (await nsmEditableInfo(pg)) + ')');

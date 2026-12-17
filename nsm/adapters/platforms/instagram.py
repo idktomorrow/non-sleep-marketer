@@ -126,9 +126,13 @@ async function postInfo(pg, code) {
       let box = t.parentElement;
       for (let i = 0; i < 8 && box; i++, box = box.parentElement) {
         if (box.querySelector('a[href*="/c/"]')) break;
-        // 핸들·시각 두 줄뿐인 머리 칸이 아니라 본문까지 품은 칸(3줄 이상)
+        // 핸들·시각 두 줄뿐인 머리 칸이 아니라 본문까지 품은 칸(3줄 이상). 수정된 글의 머리 칸은
+        // "핸들 / 수정됨 / · / N분" 4줄이라 줄 수만 보면 머리가 먼저 걸린다(2026-12-18 /p/DhBxQMEI4ak/, C70).
+        // 핸들·"수정됨"·"·"·시각 글자를 뺀 줄이 하나 이상 남는 칸만 캡션 칸으로 본다(머리면 바깥 칸으로 올라감)
         const lines = (box.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-        if (box.querySelector('a[href="/' + handle + '/"]') && lines.length >= 3) {
+        const when = (t.innerText || '').trim();
+        const rest = lines.filter(s => s !== handle && s !== '수정됨' && s !== '·' && s !== when);
+        if (box.querySelector('a[href="/' + handle + '/"]') && lines.length >= 3 && rest.length >= 1) {
           capText = box.innerText.replace(/\s+/g, ' ');
           capAt = t.getAttribute('datetime');
           break;
@@ -267,15 +271,17 @@ const captionBox = async () => {
   const i = await pg.evaluate(() => {
     const es = Array.from(document.querySelectorAll('[role="dialog"] [contenteditable="true"]'));
     const name = (e) => [e.getAttribute('aria-label'), e.getAttribute('aria-placeholder'), e.getAttribute('placeholder')].join(' ');
-    return Math.max(0, es.findIndex(e => /문구|caption/i.test(name(e))));
+    // 2026-12-18 바뀐 창의 본문 칸 이름은 "캡션 추가..."(운영 수정 창에서 확인)
+    return Math.max(0, es.findIndex(e => /문구|캡션|caption/i.test(name(e))));
   });
   return pg.locator('[role="dialog"] [contenteditable="true"]').nth(i);
 };
 const cap = await captionBox();
 await cap.click();
-await pg.keyboard.insertText(ARGS.text);
-// 읽어서 확인: 안 들어갔으면 한 번 다시, 그래도 없으면 Threads 스위치·공유하기를 건드리기 전에 멈춘다
-await nsmEnsureCaption(pg, captionBox);
+// 줄 단위로 넣는다: 여러 줄을 insertText 한 번에 넣으면 첫 줄만 남는다(2026-12-18 확인, incidents/0018)
+await nsmTypeLines(pg, ARGS.text);
+// 읽어서 확인(앞 문구 + 마지막 줄): 안 들어갔으면 한 번 다시, 그래도 없으면 Threads 스위치·공유하기를 건드리기 전에 멈춘다
+await nsmEnsureCaption(pg, captionBox, nsmTypeLines);
 // "Threads에 공유" 스위치는 끈다(스레드는 따로 올린다. 켜져 있으면 두 번 올라감)
 const threadsSwitch = async (turnOff) => await pg.evaluate((turnOff) => {
   const isOn = (sw) => sw.getAttribute('aria-checked') === 'true' || sw.checked === true;
