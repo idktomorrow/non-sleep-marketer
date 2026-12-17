@@ -1,0 +1,224 @@
+"""C70: 인스타그램 본문 없는 중복 게시(incidents/0018). 새로 넣은 JS 함수만 node에서 가짜 탭·가짜 칸에 대고 돌린다.
+
+- `nsmEnsureCaption`(aside_common.JS_CAPTION): 공유 전 본문 칸을 읽어 확인, 한 번 다시 넣기, 그래도 없으면 'ui'.
+- `findMine`·`postInfo`(instagram.JS_IG): 문구 글 우선, 본문 없는 새 4:5 카드 글은 `blank` 후보, 본문 없는 글의 시각.
+
+실계정·브라우저 없음. 시간은 가짜(sleep이 바로 끝남). node가 없으면 건너뛴다.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from typing import Any
+
+import pytest
+
+from nsm.adapters.drivers.aside import AsideError, build_script, parse_output
+from nsm.adapters.platforms import instagram as IG
+from nsm.adapters.platforms.aside_common import JS_CAPTION
+
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="node 없음")
+
+TEXT = "AI 가상인물 포함 게시물\n\n가을 원두 고르는 법 다섯 가지를 정리했어요\n#홈카페"
+PROBE = "가을 원두 고르는 법 다섯 가지를 정리했어요"
+
+
+def _run(body: str, args: dict[str, Any]) -> Any:
+    src = "globalThis.sleep = async () => {};\n" + build_script(body, {**args, "__files": []})
+    proc = subprocess.run(  # noqa: S603  고정된 node + 표준 입력 스크립트
+        [NODE, "--input-type=module", "-"],
+        input=src,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    res = parse_output(proc.stdout, proc.stderr, proc.returncode)
+    if not res.get("ok"):
+        raise AsideError(res.get("error", ""), code=res.get("code") or "script")
+    return res.get("data")
+
+
+# --- 공유 전 본문 확인 ------------------------------------------------------------------
+
+# 가짜 본문 칸: SCN.typed(insertText로 넣은 글이 들어가나), SCN.fill('ok'|'drop'|'throw')
+_BOX = r"""
+const SCN = __SCN__;
+const log = [];
+let content = SCN.start || '';
+const box = {
+  evaluate: async (fn) => fn({ innerText: content }),
+  click: async () => { log.push('click'); },
+  fill: async (t) => {
+    log.push('fill');
+    if (SCN.fill === 'throw') throw new Error('Element is not an <input>');
+    if (SCN.fill === 'ok') content = t;
+  },
+};
+const pg = {
+  keyboard: {
+    press: async (k) => { log.push(k); if (k === 'Backspace') content = ''; },
+    insertText: async (t) => { log.push('insertText'); if (SCN.typed) content = t; },
+  },
+  evaluate: async () => '입력 칸 2개: -/-, 문구 입력.../-',
+};
+let finds = 0;
+const findBox = async () => { finds += 1; return box; };
+try {
+  await nsmEnsureCaption(pg, findBox);
+  return { ok: true, log, finds, content };
+} catch (e) {
+  return { ok: false, code: e.code, msg: e.message, log };
+}
+"""
+
+
+def _caption(scn: dict[str, Any], probe: str = PROBE) -> dict[str, Any]:
+    body = JS_CAPTION + _BOX.replace("__SCN__", json.dumps(scn))
+    return _run(body, {"text": TEXT, "probe": probe})
+
+
+def test_caption_already_in_box_passes_without_retyping() -> None:
+    r = _caption({"start": TEXT})
+    assert r["ok"] and r["log"] == [] and r["finds"] == 1
+
+
+def test_whitespace_is_folded_before_comparing() -> None:
+    r = _caption(
+        {
+            "start": "AI 가상인물 포함 게시물\n\n가을  원두 고르는 법\n다섯 가지를 정리했어요\n#홈카페"
+        }
+    )
+    assert r["ok"] and r["log"] == []
+
+
+def test_empty_box_is_retyped_once_with_fill() -> None:
+    r = _caption({"start": "", "fill": "ok"})
+    assert r["ok"]
+    assert r["log"] == ["click", "Control+A", "Backspace", "fill"]
+    assert (
+        r["finds"] == 3
+    )  # 처음 읽기 · 다시 넣을 칸 · 다시 읽기(화면이 다시 그려졌을 수 있어 매번 찾음)
+
+
+def test_fill_error_falls_back_to_insert_text() -> None:
+    r = _caption({"start": "", "fill": "throw", "typed": True})
+    assert r["ok"]
+    assert r["log"] == ["click", "Control+A", "Backspace", "fill", "insertText"]
+
+
+def test_still_empty_stops_with_ui_error_and_field_summary() -> None:
+    r = _caption({"start": "", "fill": "drop", "typed": False})
+    assert not r["ok"] and r["code"] == "ui"
+    assert "본문 칸에 글자가 들어가지 않아 공유하지 않음" in r["msg"]
+    assert "입력 칸 2개" in r["msg"]  # dialog 안 입력 칸 수·이름 요약
+    assert r["log"].count("fill") == 1  # 다시 넣기는 한 번만
+
+
+def test_without_probe_the_first_ten_folded_characters_are_expected() -> None:
+    assert _caption({"start": "AI 가상인물 포함 게시물"}, probe="")["ok"]
+    r = _caption({"start": "", "fill": "drop"}, probe="")
+    assert not r["ok"] and r["code"] == "ui"
+
+
+# --- 멱등 확인: 문구 글 우선, 본문 없는 새 카드 글 -----------------------------------------
+
+SINCE = "2026-12-14T00:00:00+00:00"
+NEW = "2026-12-17T00:00:00.000Z"
+OLD = "2026-12-13T00:00:00.000Z"
+
+# postInfo·latestCodes를 가짜로 바꿔 findMine만 돌린다
+_FIND = r"""
+const POSTS = __POSTS__;
+latestCodes = async (pg, n) => POSTS.map(p => p.code).slice(0, n);
+postInfo = async (pg, code) => POSTS.find(p => p.code === code);
+return await findMine({}, 2);
+"""
+
+
+def _find(posts: list[dict[str, Any]], probe: str = PROBE) -> Any:
+    # JS_IG의 함수 선언은 다시 대입할 수 있다(function 선언)
+    body = IG.JS_IG + _FIND.replace("__POSTS__", json.dumps(posts))
+    args = {
+        "probe": probe,
+        "since": SINCE,
+        "card_ratio": IG.CARD_RATIO,
+        "ratio_tol": IG.RATIO_TOLERANCE,
+    }
+    return _run(body, args)
+
+
+def _post(code: str, text: str = "", at: str | None = NEW, ratio: float | None = 0.8) -> dict:
+    return {"code": code, "text": text, "at": at, "ratio": ratio}
+
+
+def test_blank_new_card_post_is_a_candidate() -> None:
+    r = _find([_post("B1"), _post("OLD1", "다른 글", at=OLD)])
+    assert r == {"code": "B1", "blank": True, "ratio": 0.8, "at": NEW}
+
+
+def test_probe_post_wins_over_an_earlier_blank_post() -> None:
+    r = _find([_post("B1"), _post("P2", f"nonsleepmarketer {PROBE} #홈카페")])
+    assert r["code"] == "P2" and not r.get("blank")
+
+
+@pytest.mark.parametrize(
+    "post",
+    [
+        _post("B1", at=OLD),  # since 이전
+        _post("B1", at=None),  # 시각 없음
+        _post("B1", ratio=1.0),  # 4:5 카드가 아님
+        _post("B1", ratio=None),  # 이미지 비율 모름
+        _post("B1", text="사람이 쓴 다른 글"),  # 본문 있음(다른 글)
+    ],
+)
+def test_blank_rules_ignore_other_posts(post) -> None:
+    assert _find([post]) is None
+
+
+def test_no_probe_means_no_idempotency_check_as_before() -> None:
+    assert _find([_post("B1")], probe="") is None
+
+
+# postInfo 안의 화면 읽기를 가짜 document로: 캡션 칸이 없는(본문 없는) 글도 시각을 읽는다
+_INFO = r"""
+const SCN = __SCN__;
+const time = (dt, inComment) => ({
+  getAttribute: (n) => (n === 'datetime' ? dt : null),
+  closest: (s) => (inComment && s.includes('/c/') ? {} : null),
+  parentElement: null,
+});
+globalThis.document = {
+  querySelectorAll(sel) {
+    if (sel === 'main img') return [{ naturalWidth: 1080, naturalHeight: 1350, alt: '' }];
+    if (sel === 'main time') return SCN.times.map(t => time(t[0], t[1]));
+    return [];
+  },
+};
+const pg = {
+  goto: async () => {},
+  locator: () => ({ count: async () => 1 }),
+  evaluate: async (fn, arg) => fn(arg),
+  url: () => 'https://www.instagram.com/p/B1/',
+};
+return await postInfo(pg, 'B1');
+"""
+
+
+def _info(times: list[list[Any]]) -> dict:
+    body = IG.JS_IG + _INFO.replace("__SCN__", json.dumps({"times": times}))
+    return _run(body, {"handle": "nonsleepmarketer"})
+
+
+def test_post_without_caption_still_reports_its_time() -> None:
+    r = _info([[NEW, False]])
+    assert r["text"] == "" and r["at"] == NEW and r["ratio"] == pytest.approx(0.8)
+
+
+def test_post_time_skips_comment_times() -> None:
+    assert _info([[OLD, True], [NEW, False]])["at"] == NEW
+    assert _info([[OLD, True]])["at"] is None

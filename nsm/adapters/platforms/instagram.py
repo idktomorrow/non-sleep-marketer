@@ -18,6 +18,7 @@ from typing import Any
 
 from nsm.adapters.platforms.aside_common import (
     JS_ASSERT_HANDLE,
+    JS_CAPTION,
     AccountMismatchError,
     AsideAdapterBase,
     LoginRequiredError,
@@ -134,6 +135,11 @@ async function postInfo(pg, code) {
       }
       if (capText) break;
     }
+    // 본문 없는 글(C70)은 캡션 칸이 없어 시각을 못 읽었다: 댓글 링크 밖의 첫 시각을 쓴다(멱등 확인이 since와 비교)
+    if (!capAt) {
+      const t = Array.from(document.querySelectorAll('main time')).find(t => !t.closest('a[href*="/c/"]'));
+      if (t) capAt = t.getAttribute('datetime');
+    }
     return { code, text: capText, at: capAt, ratio: img ? img.naturalWidth / img.naturalHeight : null };
   }, [code, ARGS.handle]);
 }
@@ -153,14 +159,22 @@ async function latestCodes(pg, n) {
     return out;
   }, n);
 }
-// 최근 글 몇 개 중 고유 문구가 있고 since 이후에 올린 글
+// 최근 글 몇 개 중 고유 문구가 있고 since 이후에 올린 글. 끝까지 훑어 그런 글이 있으면 그것(문구 우선).
+// 없으면 본문이 비고 since 이후에 올린 4:5 카드 글을 "내 글일 수 있음"으로 { blank: true }와 함께 돌려준다(C70,
+// ADR 0020 개정 2). 2026-12-17 본문 없이 올라간 글을 문구로 못 알아봐 재시도가 같은 카드를 세 번 더 올렸다.
 async function findMine(pg, n) {
   if (!ARGS.probe) return null;
+  let blank = null;
   for (const code of await latestCodes(pg, n)) {
     const info = await postInfo(pg, code);
-    if (info.text.includes(ARGS.probe) && (!ARGS.since || !info.at || Date.parse(info.at) >= Date.parse(ARGS.since))) return info;
+    const recent = !ARGS.since || (info.at && Date.parse(info.at) >= Date.parse(ARGS.since));
+    if (info.text.includes(ARGS.probe) && (!ARGS.since || !info.at || recent)) return info;
+    const card = info.ratio != null && Math.abs(info.ratio - ARGS.card_ratio) <= ARGS.ratio_tol;
+    if (!blank && info.text === '' && info.at && recent && card) {
+      blank = { code: info.code, blank: true, ratio: info.ratio, at: info.at };
+    }
   }
-  return null;
+  return blank;
 }
 """
 )
@@ -194,12 +208,13 @@ _JS_FIND_LOOP = r"""  const findOnce = async () => {
 
 _PUBLISH = (
     JS_IG
+    + JS_CAPTION
     + r"""
 const pg = await nsmOpen('https://www.instagram.com/');
 await nsmAssertHandle(pg, readHandle);
 // 멱등: 지난 시도가 실제로는 올라갔다면 다시 올리지 않는다
 const before = await findMine(pg, 2);
-if (before) return { code: before.code, ratio: before.ratio, existing: true };
+if (before) return { code: before.code, ratio: before.ratio, existing: true, blank: !!before.blank };
 await pg.goto('https://www.instagram.com/');
 const files = await nsmFiles();
 if (!files.length) throw new NsmError('ui', '인스타그램 게시에는 이미지가 필요함');
@@ -222,9 +237,22 @@ await sleep(800);
 if (!(await nextStep(pg, '자르기'))) throw new NsmError('ui', '자르기 다음 단계로 못 감');
 await sleep(2500);
 if (!(await nextStep(pg, '편집'))) throw new NsmError('ui', '편집 다음 단계로 못 감');
-const cap = await nsmWait(pg.locator('[role="dialog"] [contenteditable="true"]'), 20000);
+await nsmWait(pg.locator('[role="dialog"] [contenteditable="true"]'), 20000);
+// 본문 칸: 이름(aria-label·aria-placeholder·placeholder)에 "문구"·"caption"이 든 칸, 없으면 첫 칸(C70).
+// 2026-12-17 첫 칸에 넣은 본문이 안 들어간 채 공유됐다(글쓰기 창이 바뀐 것으로 봄, incidents/0018)
+const captionBox = async () => {
+  const i = await pg.evaluate(() => {
+    const es = Array.from(document.querySelectorAll('[role="dialog"] [contenteditable="true"]'));
+    const name = (e) => [e.getAttribute('aria-label'), e.getAttribute('aria-placeholder'), e.getAttribute('placeholder')].join(' ');
+    return Math.max(0, es.findIndex(e => /문구|caption/i.test(name(e))));
+  });
+  return pg.locator('[role="dialog"] [contenteditable="true"]').nth(i);
+};
+const cap = await captionBox();
 await cap.click();
 await pg.keyboard.insertText(ARGS.text);
+// 읽어서 확인: 안 들어갔으면 한 번 다시, 그래도 없으면 Threads 스위치·공유하기를 건드리기 전에 멈춘다
+await nsmEnsureCaption(pg, captionBox);
 // "Threads에 공유" 스위치는 끈다(스레드는 따로 올린다. 켜져 있으면 두 번 올라감)
 const threadsSwitch = async (turnOff) => await pg.evaluate((turnOff) => {
   const isOn = (sw) => sw.getAttribute('aria-checked') === 'true' || sw.checked === true;
@@ -264,7 +292,7 @@ try {
   // 회차 규칙은 _JS_FIND_LOOP. 여기서 못 찾으면 Python이 _VERIFY로 한 번 더 확인한다(C69)
 """
     + _JS_FIND_LOOP
-    + r"""  if (mine) return { code: mine.code, ratio: mine.ratio, posted: true };
+    + r"""  if (mine) return { code: mine.code, ratio: mine.ratio, posted: true, blank: !!mine.blank };
   return { code: '', posted: true, page: await evidence() };
 } catch (e) {
   // 반복을 끝낸 오류 종류(요청 제한·로그인·계정 불일치)를 알려 Python이 두 번째 확인을 건너뛰게 한다(C69 리뷰)
@@ -283,7 +311,7 @@ const pg = await nsmOpen('https://www.instagram.com/');
 await nsmAssertHandle(pg, readHandle);
 """
     + _JS_FIND_LOOP
-    + r"""if (mine) return { code: mine.code, ratio: mine.ratio };
+    + r"""if (mine) return { code: mine.code, ratio: mine.ratio, blank: !!mine.blank };
 return { code: '', page: (nsmLeft() > 6000 ? await nsmEvidence().catch(() => null) : null) };
 """
 )
@@ -633,6 +661,18 @@ def views_pending(text: str, got: dict[str, int | None]) -> bool:
 _probe = post_probe  # 규칙은 aside_common.post_probe 한 곳(스레드와 같음)
 
 
+def _blank_post(data: dict) -> PlatformError:
+    """본문 없는 내 글(일 수 있는 글)이 이미 있다(C70, ADR 0020 개정 2). 다시 올리면 같은 카드가 또 생기고,
+    기다려도 본문이 생기지 않으니 재시도 없는 `ui_changed`로 끝낸다: 원고는 검토로, 알림은 error.
+    새 오류 종류는 만들지 않는다(ADR 0054 표 유지). 사람이 글을 지우거나 본문을 넣은 뒤 다시 승인한다."""
+    code = data.get("code", "")
+    log.error("인스타그램: 본문 없는 내 글을 찾아 다시 올리지 않음(%s)", code)
+    return PlatformError(
+        f"본문 없는 내 글이 이미 올라가 있음(직접 본문을 넣거나 지우세요): {BASE}/p/{code}/",
+        "ui_changed",
+    )
+
+
 def _split_comment_id(external_id: str) -> tuple[str, str]:
     """댓글 ID는 "작성자:댓글ID"(글 페이지의 /c/<댓글ID>/ 링크). "/"는 대시보드 경로를 깨므로 쓰지 않는다."""
     author, _, cid = external_id.partition(":")
@@ -658,8 +698,13 @@ class InstagramAdapter(AsideAdapterBase):
             "probe": _probe(post.text),
             "since": since,
             "find_ms": FIND_AFTER_POST_MS,
+            # 멱등 확인의 "본문 없는 4:5 카드 글" 판정(C70). JS에 숫자를 다시 적지 않는다
+            "card_ratio": CARD_RATIO,
+            "ratio_tol": RATIO_TOLERANCE,
         }
         data = self._run(_PUBLISH, args, images) or {}
+        if data.get("blank"):
+            raise _blank_post(data)  # 게시 전이면 올리지 않았고, 게시 뒤면 다시 올리지 않는다
         code = data.get("code", "")
         if data.get("existing"):
             log.warning(
@@ -674,6 +719,8 @@ class InstagramAdapter(AsideAdapterBase):
             # 게시 버튼은 눌렀는데 120초 안에 글을 못 찾음: 확인만 하는 호출을 한 번 더 한다(C69, ADR 0078 개정 2).
             # 첫 호출이 요청 제한·로그인·계정 불일치로 끝났으면 다시 열수록 나빠지니 하지 않는다(리뷰)
             v = self._verify(args, data)
+            if v.get("blank"):
+                raise _blank_post(v)
             if v.get("code"):
                 code = v["code"]
                 log.info("인스타그램: 게시 뒤 두 번째 확인에서 글을 찾음(%s)", code)
@@ -706,7 +753,7 @@ class InstagramAdapter(AsideAdapterBase):
 
         그 밖의 오류(화면 요소 없음 등)는 '확인 실패'(일시적)로 바꾼다. 글은 이미 올라갔을 수 있어
         `ui_changed`로 게시를 포기하면 안 된다: 재시도의 멱등 확인이 글을 찾는다(리뷰). 증거는 첫 호출 화면."""
-        keys = ("probe", "since")
+        keys = ("probe", "since", "card_ratio", "ratio_tol")
         try:
             v = self._run(_VERIFY, {**{k: args[k] for k in keys}, "find_ms": FIND_AFTER_POST_MS})
         except (RateLimitedError, LoginRequiredError, AccountMismatchError):

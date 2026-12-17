@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 from nsm.adapters.platforms.aside_common import (
     JS_ASSERT_HANDLE,
+    JS_CAPTION,
     AsideAdapterBase,
     PlatformError,
     RateLimitedError,
@@ -153,6 +154,7 @@ function makeChecker(url) {
 
 _PUBLISH = (
     JS_HANDLE
+    + JS_CAPTION
     + _FIND_MINE
     + _SETTLE
     + r"""
@@ -175,6 +177,9 @@ if (files.length) {
   // 미리보기가 생긴 직후에는 업로드 준비가 덜 끝났을 수 있다(C58). 잠깐 두고, '게시'가 활성일 때 누른다
   await sleep(1500);
 }
+// 본문을 먼저 넣고 이미지를 붙인다. 이미지까지 붙은 뒤 '게시' 직전에 본문 칸을 읽어 확인한다(C70, 인스타그램
+// 본문 없는 게시 사고 incidents/0018과 같은 방어). 안 들어갔으면 한 번 다시, 그래도 없으면 게시하지 않고 멈춘다
+await nsmEnsureCaption(pg, async () => dlg.locator('[contenteditable="true"]').first());
 // nsmClickText는 비활성(aria-disabled·disabled) 버튼을 건너뛴다. 활성이 될 때까지 다시 본다(C58)
 if (!(await nsmUntil(() => nsmClickText(dlg, '게시'), 15000, 500))) throw new NsmError('ui', '게시 버튼 없음 또는 계속 비활성');
 // 게시 버튼을 누른 뒤에는 던지지 않고 결과로 돌려준다. 글을 못 찾으면 Python이 "확인 실패"로 재시도하고,

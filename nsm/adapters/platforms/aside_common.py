@@ -325,6 +325,40 @@ class AsideAdapterBase:
         return self.clock.now()
 
 
+# JS 공통: 게시 전 본문 칸에 글자가 정말 들어갔는지 읽어서 확인한다(C70, ADR 0078 개정 3).
+# 2026-12-17 인스타그램 글쓰기 창에서 insertText한 본문이 안 들어간 채 공유돼 본문 없는 글이 4번 올라갔다
+# (incidents/0018). 기대 문구는 ARGS.probe(본문 앞 40자), 비면 본문을 공백 접은 앞 10자.
+# 한 번만 다시 넣고(칸을 다시 찾아 비운 뒤 fill, 편집기가 fill을 거절하면 insertText), 그래도 없으면
+# 게시 버튼을 누르기 전에 'ui'로 멈춘다(화면 변경: 재시도 없이 검토로, aside.py가 화면을 증거로 붙인다).
+JS_CAPTION = r"""
+const nsmFold = (s) => String(s || '').replace(/\s+/g, ' ');
+function nsmCaptionWant() { return ARGS.probe || nsmFold(ARGS.text).trim().slice(0, 10); }
+async function nsmCaptionHas(box) {
+  const t = await box.evaluate(e => e.innerText).catch(() => '');
+  return nsmFold(t).includes(nsmCaptionWant());
+}
+async function nsmEditableInfo(pg) {
+  return await pg.evaluate(() => {
+    const es = Array.from(document.querySelectorAll('[role="dialog"] [contenteditable="true"]'));
+    const labs = es.map(e => (e.getAttribute('aria-label') || '-') + '/' + (e.getAttribute('aria-placeholder') || '-'));
+    return '입력 칸 ' + es.length + '개: ' + labs.join(', ').slice(0, 200);
+  }).catch(() => '입력 칸 정보 못 읽음');
+}
+// findBox: 본문 칸을 (다시) 찾는 함수. 화면이 다시 그려지면 처음 찾은 칸이 바뀔 수 있다
+async function nsmEnsureCaption(pg, findBox) {
+  if (await nsmCaptionHas(await findBox())) return;
+  const box = await findBox();
+  await box.click();
+  await pg.keyboard.press('Control+A');
+  await pg.keyboard.press('Backspace');
+  try { await box.fill(ARGS.text); } catch (e) { await pg.keyboard.insertText(ARGS.text); }
+  await sleep(500);
+  if (await nsmCaptionHas(await findBox())) return;
+  throw new NsmError('ui', '본문 칸에 글자가 들어가지 않아 공유하지 않음(' + (await nsmEditableInfo(pg)) + ')');
+}
+"""
+
+
 # JS 공통: 현재 로그인 핸들 확인. 각 플랫폼 스크립트 앞에 붙인다.
 JS_ASSERT_HANDLE = r"""
 // 페이지가 아예 안 열린 경우를 로그인 풀림과 구분한다. 요청 제한(429) 화면에는 내 프로필 사진이 없어

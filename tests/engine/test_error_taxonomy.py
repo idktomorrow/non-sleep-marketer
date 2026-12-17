@@ -312,3 +312,17 @@ def test_maintenance_prunes_old_evidence(db, clock, app_config, _isolated_eviden
     assert r.counts["evidence_pruned"] == 1 and not old.exists() and new.exists() and other.exists()
     assert "실패 증거 1개 지움" in r.summary()
     assert prune_evidence(clock.now(), 14, root=_isolated_evidence / "missing") == 0
+
+
+def test_blank_post_error_goes_to_review_with_post_url_c70(ctx: JobContext) -> None:
+    """C70: 본문 없는 내 글을 찾으면 다시 올리지 않는다. 재시도 없이 검토로, error 알림에 그 글 주소."""
+    from nsm.adapters.platforms.instagram import _blank_post
+
+    err = _blank_post({"code": "DhB1b_8I6q_"})
+    pid = _with(ctx, err)
+    p = ctx.repo.get_publication(pid)
+    assert p.status == "abandoned" and p.attempts == 1
+    assert ctx.repo.get_content(p.content_id).status == "pending_review"
+    title, body, level = ctx.notifier.calls[-1]
+    assert level == "error" and "https://www.instagram.com/p/DhB1b_8I6q_/" in body
+    assert "본문 없는 내 글이 이미 올라가 있음" in body

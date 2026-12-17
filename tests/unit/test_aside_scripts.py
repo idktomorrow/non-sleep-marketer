@@ -150,7 +150,7 @@ def test_instagram_verify_script_reuses_find_loop_c69() -> None:
     assert "['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e" in find_once
     # 프로필·글 페이지 goto는 마감 기반 시간 제한(JS_IG 공통)
     assert "{ timeout: Math.max(1000, Math.min(30000, nsmLeft() - 10000)) }" in js
-    assert "return { code: mine.code, ratio: mine.ratio }" in js
+    assert "return { code: mine.code, ratio: mine.ratio, blank: !!mine.blank }" in js  # C70: blank
     assert "return { code: '', page:" in js and "nsmEvidence()" in js
     # 같은 문자열을 _PUBLISH와 나눠 쓴다
     assert instagram._JS_FIND_LOOP in js and instagram._JS_FIND_LOOP in instagram._PUBLISH
@@ -161,3 +161,83 @@ def test_instagram_publish_reports_stop_code_c69() -> None:
     js = instagram._PUBLISH
     tail = js[js.rindex("} catch (e) {") :]
     assert "posted: 'unknown', stop: (e && e.code) || ''" in tail
+
+
+# --- C70: 본문 없는 중복 게시 막기(incidents/0018) ---------------------------------------
+
+
+def test_instagram_caption_is_checked_before_threads_switch_and_share_c70() -> None:
+    js = instagram._PUBLISH
+    order = [
+        "await pg.keyboard.insertText(ARGS.text);",
+        "await nsmEnsureCaption(pg, captionBox);",
+        "await threadsSwitch(true);",
+        "clickDialogButton(pg, '공유하기')",
+    ]
+    pos = [js.index(s) for s in order]
+    assert pos == sorted(pos)
+    assert "async function nsmEnsureCaption" in js  # JS_CAPTION을 붙였다
+
+
+def test_instagram_caption_box_prefers_named_field_c70() -> None:
+    box = _between(instagram._PUBLISH, "const captionBox", "const cap = await captionBox();")
+    assert "/문구|caption/i" in box
+    assert "aria-label" in box and "aria-placeholder" in box and "'placeholder'" in box
+    assert "Math.max(0, es.findIndex(" in box  # 없으면 첫 칸
+
+
+def test_caption_retype_and_stop_c70() -> None:
+    js = aside_common.JS_CAPTION
+    retry = _between(js, "async function nsmEnsureCaption", "\n}")
+    seq = [
+        "await box.click();",
+        "press('Control+A')",
+        "press('Backspace')",
+        "try { await box.fill(ARGS.text); } catch (e) { await pg.keyboard.insertText(ARGS.text); }",
+        "throw new NsmError('ui', '본문 칸에 글자가 들어가지 않아 공유하지 않음(' + (await nsmEditableInfo(pg))",
+    ]
+    pos = [retry.index(s) for s in seq]
+    assert pos == sorted(pos)
+    assert (
+        retry.count("nsmCaptionHas(await findBox())") == 2
+    )  # 처음 읽기 + 다시 넣은 뒤 읽기(칸을 다시 찾음)
+    assert "ARGS.probe || nsmFold(ARGS.text).trim().slice(0, 10)" in js
+    assert "replace(/\\s+/g, ' ')" in js
+
+
+def test_threads_caption_is_checked_after_images_before_post_button_c70() -> None:
+    js = threads._PUBLISH
+    order = [
+        "await pg.keyboard.insertText(ARGS.text);",
+        "setInputFiles(files)",
+        "'이미지 미리보기가 나타나지 않음'",
+        "await nsmEnsureCaption(pg, async () => dlg.locator('[contenteditable=\"true\"]').first());",
+        "nsmClickText(dlg, '게시')",
+    ]
+    pos = [js.index(s) for s in order]
+    assert pos == sorted(pos)
+    assert "async function nsmEnsureCaption" in js
+
+
+def test_instagram_find_mine_blank_candidate_c70() -> None:
+    fm = _between(instagram.JS_IG, "async function findMine", "\n  return blank;")
+    assert "info.text === ''" in fm and "info.at && recent && card" in fm
+    assert "Math.abs(info.ratio - ARGS.card_ratio) <= ARGS.ratio_tol" in fm
+    assert "0.8" not in fm and "0.03" not in fm  # 숫자는 Python이 넘긴다
+    # 문구 글은 바로 돌려주고(우선), 본문 없는 글은 첫 후보만 기억했다가 끝에 돌려준다
+    assert fm.index("if (info.text.includes(ARGS.probe)") < fm.index(
+        "blank = { code: info.code, blank: true"
+    )
+    assert "if (!blank &&" in fm
+
+
+def test_instagram_post_info_reads_time_without_caption_c70() -> None:
+    info = _between(instagram.JS_IG, "async function postInfo", "async function latestCodes")
+    fallback = info[info.index("if (!capAt)") :]
+    assert "main time" in fallback and "!t.closest('a[href*=\"/c/\"]')" in fallback
+
+
+def test_instagram_scripts_pass_blank_flag_c70() -> None:
+    assert "existing: true, blank: !!before.blank" in instagram._PUBLISH
+    assert "posted: true, blank: !!mine.blank" in instagram._PUBLISH
+    assert "{ code: mine.code, ratio: mine.ratio, blank: !!mine.blank }" in instagram._VERIFY
