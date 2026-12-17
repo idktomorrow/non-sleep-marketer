@@ -15,7 +15,7 @@ from nsm.adapters.platforms.aside_common import (
     LoginRequiredError,
     PlatformError,
 )
-from nsm.adapters.platforms.instagram import InstagramAdapter, _probe
+from nsm.adapters.platforms.instagram import _PUBLISH, _VERIFY, InstagramAdapter, _probe
 from nsm.domain.labels import VIRTUAL_PERSON_TEXT
 from nsm.domain.models import Comment, RenderedPost
 from nsm.ports import AdapterError, NotSupportedError, PlatformAdapter
@@ -33,7 +33,16 @@ class FakeRepl:
         self.calls.append((body, args or {}, list(files or [])))
         if self.error:
             raise self.error
+        if isinstance(self.data, Replies):  # 호출마다 다른 응답(C69: 게시 → 두 번째 확인)
+            r = self.data.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
         return self.data
+
+
+class Replies(list):
+    """FakeRepl이 호출 순서대로 돌려줄 응답. 예외를 넣으면 그 호출에서 던진다."""
 
 
 def _adapter(tmp_path: Path, clock, data=None, error=None, handle="@nonsleepmarketer"):
@@ -377,3 +386,129 @@ def test_publish_passes_find_budget_c67(tmp_path, clock) -> None:  # (5)
     a, media = _adapter(tmp_path, clock, data={"code": "Cabc", "ratio": 0.8})
     a.publish(_post(media))
     assert a.repl.calls[0][1]["find_ms"] == 90_000  # 게시 뒤 글 찾기: 한 번 → 90초 동안 3초 간격
+
+
+# --- C69: 게시 확인 2차 호출 ---------------------------------------------------------------
+
+_PAGE1 = {"url": "https://www.instagram.com/", "dialogs": 1, "text": "첫 호출 화면"}
+_PAGE2 = {
+    "url": "https://www.instagram.com/nonsleepmarketer/",
+    "dialogs": 0,
+    "text": "둘째 호출 화면",
+}
+
+
+def _evidence_text(err: PlatformError) -> str:
+    assert err.evidence_dir and Path(err.evidence_dir).is_dir()
+    return json.loads((Path(err.evidence_dir) / "dialogs.json").read_text("utf-8"))["text"]
+
+
+def test_second_verify_call_finds_the_post_c69(tmp_path, clock, caplog) -> None:  # (1)
+    replies = Replies([{"posted": True, "code": ""}, {"code": "Cnew", "ratio": 0.8}])
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with caplog.at_level(logging.INFO):
+        res = a.publish(_post(media))
+    assert res.external_id == "Cnew" and res.url == "https://www.instagram.com/p/Cnew/"
+    assert len(a.repl.calls) == 2
+    (body1, args1, _), (body2, args2, files2) = a.repl.calls
+    assert body1 == _PUBLISH and body2 == _VERIFY
+    assert (args2["probe"], args2["since"], args2["find_ms"]) == (
+        args1["probe"],
+        args1["since"],
+        90_000,
+    )
+    assert "text" not in args2  # 확인만 한다
+    assert args2["probe"] and files2 == []  # 확인만 한다(이미지·본문을 다시 넘기지 않음)
+    assert not (tmp_path / "evidence-shots").exists()  # 찾았으니 증거 없음
+    assert "인스타그램: 게시 뒤 두 번째 확인에서 글을 찾음(Cnew)" in caplog.text
+
+
+def test_second_verify_wrong_ratio_still_reported_c69(tmp_path, clock, caplog) -> None:
+    replies = Replies([{"posted": "unknown", "code": ""}, {"code": "Cnew", "ratio": 1.0}])
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with caplog.at_level(logging.ERROR):
+        res = a.publish(_post(media))
+    assert res.external_id == "Cnew" and "4:5가 아님" in caplog.text
+
+
+@pytest.mark.parametrize("posted", [True, "unknown"])
+def test_second_verify_not_found_keeps_its_own_evidence_c69(tmp_path, clock, posted) -> None:  # (2)
+    replies = Replies(
+        [{"posted": posted, "code": "", "page": _PAGE1}, {"code": "", "page": _PAGE2}]
+    )
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    assert ei.value.kind == "transient" and "게시를 확인하지 못함" in str(ei.value)
+    assert len(a.repl.calls) == 2
+    assert _evidence_text(ei.value) == "둘째 호출 화면"
+
+
+def test_second_verify_without_page_keeps_first_evidence_c69(tmp_path, clock) -> None:  # (3)
+    replies = Replies([{"posted": True, "code": "", "page": _PAGE1}, {"code": "", "page": None}])
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    assert _evidence_text(ei.value) == "첫 호출 화면"
+
+
+def test_found_in_publish_call_needs_no_second_call_c69(tmp_path, clock) -> None:  # (4)
+    a, media = _adapter(
+        tmp_path, clock, data=Replies([{"code": "Cabc", "ratio": 0.8, "posted": True}])
+    )
+    assert a.publish(_post(media)).external_id == "Cabc"
+    assert len(a.repl.calls) == 1
+
+
+def test_short_caption_skips_second_call_c69(tmp_path, clock, caplog) -> None:  # (5)
+    a, media = _adapter(tmp_path, clock, data=Replies([{"code": "", "posted": True}]))
+    post = _post(media).model_copy(update={"text": f"{VIRTUAL_PERSON_TEXT}\n\n짧은 글\n#홈카페"})
+    with caplog.at_level(logging.WARNING):
+        res = a.publish(post)
+    assert len(a.repl.calls) == 1 and res.external_id == ""
+    assert "짧은 글이라 확인 생략" in caplog.text
+
+
+def test_second_verify_rate_limit_is_raised_as_is_c69(tmp_path, clock) -> None:  # (6)
+    from nsm.adapters.platforms.aside_common import RateLimitedError
+
+    replies = Replies(
+        [{"posted": True, "code": "", "page": _PAGE1}, AsideError("429", code="ratelimit")]
+    )
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with pytest.raises(RateLimitedError):
+        a.publish(_post(media))
+    assert len(a.repl.calls) == 2
+
+
+@pytest.mark.parametrize("code", ["ui", "page", "script"])
+def test_second_verify_other_error_stays_transient_c69(tmp_path, clock, code) -> None:
+    """리뷰: 게시를 누른 뒤의 화면 오류를 ui_changed로 올리면 게시를 포기한다(글은 이미 올라감).
+    '확인 실패'(일시적)로 바꿔 재시도의 멱등 확인이 찾게 하고, 증거는 첫 호출 화면."""
+    replies = Replies([{"posted": True, "code": "", "page": _PAGE1}, AsideError("x", code=code)])
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    assert ei.value.kind == "transient" and "게시를 확인하지 못함" in str(ei.value)
+    assert _evidence_text(ei.value) == "첫 호출 화면"
+
+
+@pytest.mark.parametrize(
+    ("code", "exc"), [("login", LoginRequiredError), ("mismatch", AccountMismatchError)]
+)
+def test_second_verify_login_errors_are_raised_as_is_c69(tmp_path, clock, code, exc) -> None:
+    replies = Replies([{"posted": True, "code": ""}, AsideError("x", code=code)])
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with pytest.raises(exc):
+        a.publish(_post(media))
+
+
+@pytest.mark.parametrize("stop", ["ratelimit", "login", "mismatch"])
+def test_no_second_verify_after_stop_error_c69(tmp_path, clock, stop) -> None:
+    """리뷰: 첫 호출의 확인이 요청 제한·로그인·계정 불일치로 끝났으면 다시 열지 않는다(예전처럼 확인 실패)."""
+    first = {"posted": "unknown", "code": "", "stop": stop, "page": _PAGE1}
+    a, media = _adapter(tmp_path, clock, data=Replies([first]))
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    assert len(a.repl.calls) == 1
+    assert ei.value.kind == "transient" and _evidence_text(ei.value) == "첫 호출 화면"

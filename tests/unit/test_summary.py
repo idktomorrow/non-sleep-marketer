@@ -80,7 +80,7 @@ def test_each_job_reads_as_a_sentence(job: str, counts: dict, text: str) -> None
 def test_skipped_and_errors() -> None:
     assert JobResult("publish", skipped="게시 시간 밖").summary() == "건너뜀: 게시 시간 밖"
     s = JobResult("reply", counts={"new": 0}, errors=["instagram 댓글 조회 실패: x", "y"]).summary()
-    assert s == "새 댓글 없음 · 오류 2건: instagram 댓글 조회 실패: x"
+    assert s == "새 댓글 없음 · 오류 2건: instagram 댓글 조회 실패: x · y"  # C69: 오류 전부
 
 
 @pytest.mark.parametrize(
@@ -208,3 +208,37 @@ def test_generate_shortfall_uses_day_total_and_zero_made_outage() -> None:
         == "새 원고 없음(상한 3, API 장애로 다음 실행에 계속) · 오류 1건: 생성 실패: Claude API가 바쁩니다"
     )
     assert describe("generate", counts={"created": 0}) == "새 원고 없음"  # 예전 기록
+
+
+# --- C69: 실행 기록 요약에 오류 전부 ------------------------------------------------------
+
+
+def test_all_errors_are_listed_and_each_is_tidied_c69() -> None:  # (13)
+    from nsm.engine.summary import readable_error_tail
+
+    errors = [
+        "instagram 게시 실패: PlatformError: instagram: 게시를 확인하지 못함(프로필에서 글을 못 찾음)"
+        " (증거: instagram-20261214-144801)",
+        "threads 게시 실패: PlatformError: threads: 게시 버튼 없음",
+    ]
+    s = JobResult("publish", counts={"published": 0}, errors=errors).summary()
+    assert s.endswith(f"오류 2건: {errors[0]} · {errors[1]}")  # 둘 다 보인다(12-14 건)
+    tidy = readable_error_tail(s)
+    assert tidy.endswith(
+        "오류 2건: 인스타그램 게시 실패: 게시를 확인하지 못함(프로필에서 글을 못 찾음)"
+        " · 스레드 게시 실패: 게시 버튼 없음"
+    )
+    assert "PlatformError" not in tidy and "threads" not in tidy and "instagram" not in tidy
+    assert readable("publish", s) == tidy
+
+
+def test_errors_beyond_four_are_counted_c69() -> None:  # (14)
+    from nsm.engine.summary import readable_error_tail
+
+    errors = [f"threads 게시 실패: PlatformError: threads: 오류{i}" for i in range(1, 7)]
+    s = describe("reply", counts={"new": 0}, errors=errors)
+    assert s.endswith(" · ".join(errors[:4]) + " · 외 2건")
+    assert "오류5" not in s and "오류6" not in s
+    tidy = readable_error_tail(s)
+    assert tidy.startswith("새 댓글 없음 · 오류 6건: 스레드 게시 실패: 오류1 · ")
+    assert tidy.endswith("스레드 게시 실패: 오류4 · 외 2건")

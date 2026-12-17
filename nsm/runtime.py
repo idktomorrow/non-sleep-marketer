@@ -510,6 +510,7 @@ def run_forever() -> None:
             get_rag=lambda: (ctx.embedder, ctx.answerer),  # 문서 질문(R3): 키를 바꾸면 새 것
             config_warnings=list(config_warnings),  # "오늘" 화면 배너(C62)
             regenerate=lambda: scheduler.run_auto("generate", prefix="폐기 대체 · "),
+            rerun_generate=lambda: scheduler.run_auto("generate", prefix="키 갱신 뒤 · "),
             # 설정 화면 "디스코드로 테스트 보내기"(C63): 켜기·정보 여부와 상관없이 지금 바로 보낸다
             webhook_test=lambda: send_test(lambda: secrets.get(WEBHOOK_SECRET)),
         )

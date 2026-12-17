@@ -184,6 +184,8 @@ class AppState:
     # 오늘 원고를 폐기하면 자동 원고 만들기를 한 번 더(C62). 자동 실행은 하루 한 번이라 폐기만큼 올린 목표를
     # 그날 쓸 실행이 없다. 없으면(테스트·CLI) 다음 자동 실행에 맡긴다
     regenerate: Callable[[], Future] | None = None
+    # Claude 키를 저장·확인해 통과했는데 오늘 원고 만들기가 실패한 채면 한 번 더(C69, ADR 0077 개정 1)
+    rerun_generate: Callable[[], Future] | None = None
     # 설정 화면 "디스코드로 테스트 보내기"(C63). 성공이면 True. 없으면 state.secrets의 주소로 바로 보낸다
     webhook_test: Callable[[], bool] | None = None
 
@@ -1491,7 +1493,7 @@ def create_app(state: AppState) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    install_keys_routes(app, state, check_csrf)  # API 키 칸(C35)
+    install_keys_routes(app, state, check_csrf, track=_track, running=_running)  # API 키 칸(C35)
     install_ask_routes(app, state, check_csrf, page)  # 문서 질문(R3)
 
     return app
