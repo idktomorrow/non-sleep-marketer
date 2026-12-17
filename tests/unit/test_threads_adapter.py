@@ -333,3 +333,12 @@ def test_probe_collapses_tabs_nbsp_and_runs_of_spaces_c60() -> None:
     assert _probe(f"{VIRTUAL_PERSON_TEXT}\n짧은\t  글") == ""  # 접으면 4자: 8자 미만
     long = f"{VIRTUAL_PERSON_TEXT}\n" + "가  나\t" * 30
     assert _probe(long) == ("가 나 " * 20)[:40]  # 접은 뒤 앞 40자
+
+
+def test_caption_not_entered_stops_before_posting_c70(tmp_path, clock) -> None:
+    """C70: '게시' 직전 본문 확인 실패(JS 'ui')는 재시도 없는 화면 변경. 게시 버튼은 누르지 않았다."""
+    err = AsideError("본문 칸에 글자가 들어가지 않아 공유하지 않음(입력 칸 1개: -/-)", code="ui")
+    a, media = _adapter(tmp_path, clock, error=err)
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    assert ei.value.kind == "ui_changed" and "본문 칸에 글자가 들어가지 않아" in str(ei.value)

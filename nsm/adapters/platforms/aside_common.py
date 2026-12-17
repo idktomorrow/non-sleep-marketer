@@ -325,6 +325,64 @@ class AsideAdapterBase:
         return self.clock.now()
 
 
+# JS 공통: 게시 전 본문 칸에 글자가 정말 들어갔는지 읽어서 확인한다(C70, ADR 0078 개정 3).
+# 2026-12-17 인스타그램 글쓰기 창에서 insertText한 본문이 안 들어간 채 공유돼 본문 없는 글이 4번 올라갔다
+# (incidents/0018). 기대 문구는 ARGS.probe(본문 앞 40자), 비면 본문을 공백 접은 앞 10자.
+# 한 번만 다시 넣고(칸을 다시 찾아 비운 뒤 fill, 편집기가 fill을 거절하면 insertText), 그래도 없으면
+# 게시 버튼을 누르기 전에 'ui'로 멈춘다(화면 변경: 재시도 없이 검토로, aside.py가 화면을 증거로 붙인다).
+JS_CAPTION = r"""
+// post_probe와 같은 규칙으로 접는다: 줄마다 다듬고 빈 줄·'#'로 시작하는 줄(해시태그)을 빼고 공백 한 칸.
+// probe는 해시태그 줄을 뺀 본문이라, 화면 글에 해시태그 줄이 끼어 있으면 그대로는 안 맞는다(C70 리뷰)
+const nsmBodyFold = (s) => String(s || '').split('\n').map(x => x.trim()).filter(x => x && !x.startsWith('#')).join(' ').replace(/\s+/g, ' ');
+function nsmCaptionWant() { return ARGS.probe || nsmBodyFold(ARGS.text).slice(0, 10); }
+// 마지막 줄(빈 줄·'#' 줄 뺀 마지막 줄, 보통 "출처: …")의 공백 접은 앞 40자. 앞만 보면 "첫 줄만 들어간" 칸을
+// 못 잡는다(2026-12-18 운영 수정 창에서 여러 줄 insertText가 첫 줄만 남김). 줄이 하나면 앞과 같은 줄이라 그대로 통과
+function nsmCaptionTail() {
+  const ls = String(ARGS.text || '').replace(/\r\n/g, '\n').split('\n').map(x => x.trim()).filter(x => x && !x.startsWith('#'));
+  return ls.length ? ls[ls.length - 1].replace(/\s+/g, ' ').slice(0, 40) : '';
+}
+async function nsmCaptionHas(box) {
+  const t = nsmBodyFold(await box.evaluate(e => e.innerText).catch(() => ''));
+  return t.includes(nsmCaptionWant()) && t.includes(nsmCaptionTail());
+}
+// 줄 단위로 넣는다: 줄마다 insertText, 줄 사이는 Enter. 빈 줄은 insertText만 건너뛰고 Enter는 친다(문단 사이
+// 빈 줄 = Enter 두 번). 바뀐 인스타그램 편집기는 여러 줄을 insertText 한 번에 넣으면 첫 줄만 남긴다(C70, incidents/0018).
+// 2026-12-18 운영 계정 수정 창에서 이 방식으로 547자 본문(해시태그·출처 줄 포함)이 전부 들어간 것을 확인했다
+async function nsmTypeLines(pg, text) {
+  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) await pg.keyboard.press('Enter');
+    if (lines[i]) await pg.keyboard.insertText(lines[i]);
+  }
+}
+async function nsmEditableInfo(pg) {
+  return await pg.evaluate(() => {
+    const es = Array.from(document.querySelectorAll('[role="dialog"] [contenteditable="true"]'));
+    const labs = es.map(e => (e.getAttribute('aria-label') || '-') + '/' + (e.getAttribute('aria-placeholder') || '-'));
+    return '입력 칸 ' + es.length + '개: ' + labs.join(', ').slice(0, 200);
+  }).catch(() => '입력 칸 정보 못 읽음');
+}
+// findBox: 본문 칸을 (다시) 찾는 함수. 화면이 다시 그려지면 처음 찾은 칸이 바뀔 수 있다.
+// type: 다시 넣는 방식. 없으면 fill(거절되면 insertText 한 번, 스레드), 있으면 그것만(인스타그램 nsmTypeLines)
+async function nsmEnsureCaption(pg, findBox, type) {
+  if (await nsmCaptionHas(await findBox())) return;
+  const box = await findBox();
+  await box.click();
+  await pg.keyboard.press('Control+A');
+  await pg.keyboard.press('Backspace');
+  // type이 있으면(인스타그램) fill을 건너뛰고 바로 그 방식으로 넣는다. Playwright fill은 contenteditable에서
+  // 오류 없이 insertText 한 번으로 넣어(첫 줄만 남는 바로 그 길) 거절 시 대체가 돌 일이 없다(C70 리뷰)
+  if (type) await type(pg, ARGS.text);
+  else {
+    try { await box.fill(ARGS.text); } catch (e) { await pg.keyboard.insertText(ARGS.text); }
+  }
+  await sleep(500);
+  if (await nsmCaptionHas(await findBox())) return;
+  throw new NsmError('ui', '본문 칸에 글자가 들어가지 않아 공유하지 않음(' + (await nsmEditableInfo(pg)) + ')');
+}
+"""
+
+
 # JS 공통: 현재 로그인 핸들 확인. 각 플랫폼 스크립트 앞에 붙인다.
 JS_ASSERT_HANDLE = r"""
 // 페이지가 아예 안 열린 경우를 로그인 풀림과 구분한다. 요청 제한(429) 화면에는 내 프로필 사진이 없어

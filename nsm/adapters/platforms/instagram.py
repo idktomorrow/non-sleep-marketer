@@ -18,6 +18,7 @@ from typing import Any
 
 from nsm.adapters.platforms.aside_common import (
     JS_ASSERT_HANDLE,
+    JS_CAPTION,
     AccountMismatchError,
     AsideAdapterBase,
     LoginRequiredError,
@@ -28,6 +29,7 @@ from nsm.adapters.platforms.aside_common import (
     post_probe,
     reply_probe,
 )
+from nsm.domain.labels import VIRTUAL_PERSON_TEXT
 from nsm.domain.models import (
     AccountMetrics,
     Comment,
@@ -114,7 +116,7 @@ async function postInfo(pg, code) {
   // 멱등 확인용: 글이 안 열렸는데 "내 글 아님"으로 넘어가면 두 번 올린다. 비면 오류(C37)
   await nsmNeed(pg, async () => (await pg.locator('article img, main img').count()) > 0, 20000, '게시물 본문이 20초 안에 열리지 않음');
   await sleep(1500);
-  return await pg.evaluate(([code, handle]) => {
+  return await pg.evaluate(([code, handle, label]) => {
     const imgs = Array.from(document.querySelectorAll('main img')).filter(i => i.naturalWidth > 300 && !(i.alt || '').endsWith('님의 프로필 사진'));
     const img = imgs[0];
     // 캡션 칸: 댓글 링크(/c/) 밖의 time 중, 같은 칸에 내 프로필 링크가 있는 것
@@ -124,9 +126,15 @@ async function postInfo(pg, code) {
       let box = t.parentElement;
       for (let i = 0; i < 8 && box; i++, box = box.parentElement) {
         if (box.querySelector('a[href*="/c/"]')) break;
-        // 핸들·시각 두 줄뿐인 머리 칸이 아니라 본문까지 품은 칸(3줄 이상)
+        // 핸들·시각 두 줄뿐인 머리 칸이 아니라 본문까지 품은 칸(3줄 이상). 수정된 글의 머리 칸은
+        // "핸들 / 수정됨 / · / N분" 4줄이라 줄 수만 보면 머리가 먼저 걸린다(2026-12-18 /p/DhBxQMEI4ak/, C70).
+        // 핸들·"수정됨"·"·"·시각 글자를 뺀 줄이 하나 이상 남는 칸만 캡션 칸으로 본다(머리면 바깥 칸으로 올라감)
         const lines = (box.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-        if (box.querySelector('a[href="/' + handle + '/"]') && lines.length >= 3) {
+        const when = (t.innerText || '').trim();
+        // 구분 점(·•)만 있는 줄, "수정됨"/"Edited"(뒤에 점이 붙은 한 줄 포함)도 머리 줄로 본다(리뷰)
+        const headLine = (s) => s === handle || s === when || /^[·•]$/.test(s) || /^(수정됨|edited)\s*[·•]?$/i.test(s);
+        const rest = lines.filter(s => !headLine(s));
+        if (box.querySelector('a[href="/' + handle + '/"]') && lines.length >= 3 && rest.length >= 1) {
           capText = box.innerText.replace(/\s+/g, ' ');
           capAt = t.getAttribute('datetime');
           break;
@@ -134,8 +142,18 @@ async function postInfo(pg, code) {
       }
       if (capText) break;
     }
-    return { code, text: capText, at: capAt, ratio: img ? img.naturalWidth / img.naturalHeight : null };
-  }, [code, ARGS.handle]);
+    // 본문 없는 글(C70)은 캡션 칸이 없어 시각을 못 읽었다: 댓글 링크 밖의 첫 시각을 쓴다(멱등 확인이 since와 비교)
+    if (!capAt) {
+      const t = Array.from(document.querySelectorAll('main time')).find(t => !t.closest('a[href*="/c/"]'));
+      if (t) capAt = t.getAttribute('datetime');
+    }
+    // 우리 표기 줄(본문 첫 줄)이 글 어디에든 보이나(C70 리뷰). 캡션 칸 찾기 규칙이 빗나가도 본문 있는 우리 글은
+    // 이 줄이 있고, 본문 없는 글은 없다: "본문 없는 글" 판정을 캡션 칸 찾기에만 기대지 않는다
+    const main = document.querySelector('main');
+    const fold = (s) => String(s || '').replace(/\s+/g, ' ');
+    const labeled = !!label && fold(main ? main.innerText : '').includes(fold(label));
+    return { code, text: capText, at: capAt, ratio: img ? img.naturalWidth / img.naturalHeight : null, labeled };
+  }, [code, ARGS.handle, ARGS.label || '']);
 }
 async function latestCodes(pg, n) {
   // 게시 뒤 반복 확인의 마지막 회차가 마감을 넘기지 않게 마감 기반 시간 제한(스레드 _FIND_MINE과 같은 규칙, C67)
@@ -153,14 +171,32 @@ async function latestCodes(pg, n) {
     return out;
   }, n);
 }
-// 최근 글 몇 개 중 고유 문구가 있고 since 이후에 올린 글
-async function findMine(pg, n) {
+// 최근 글 몇 개 중 고유 문구가 있고 since 이후에 올린 글. 끝까지 훑어 그런 글이 있으면 그것(문구 우선).
+// 없으면 본문 없는 새 4:5 카드 글을 "내 글일 수 있음"으로 { blank: true }와 함께 돌려준다(C70, ADR 0020 개정 2).
+// 2026-12-17 본문 없이 올라간 글을 문구로 못 알아봐 재시도가 같은 카드를 세 번 더 올렸다.
+// "본문 없음"은 우리 표기 줄(ARGS.label)이 글 페이지 어디에도 없다는 뜻이다(표기가 없으면 캡션 칸이 빈 것).
+// 본문이 늦게 뜬 것일 수 있어 confirm이면 3초 뒤 한 번 더 읽어 그래도 없을 때만 후보로 본다(리뷰)
+async function findMine(pg, n, confirm = true) {
   if (!ARGS.probe) return null;
+  let blank = null;
+  const recent = (info) => !ARGS.since || (info.at && Date.parse(info.at) >= Date.parse(ARGS.since));
+  const mine = (info) => info.text.includes(ARGS.probe) && (!ARGS.since || !info.at || recent(info));
+  const bare = (info) => (ARGS.label ? !info.labeled : info.text === '');
   for (const code of await latestCodes(pg, n)) {
     const info = await postInfo(pg, code);
-    if (info.text.includes(ARGS.probe) && (!ARGS.since || !info.at || Date.parse(info.at) >= Date.parse(ARGS.since))) return info;
+    if (mine(info)) return info;
+    const card = info.ratio != null && Math.abs(info.ratio - ARGS.card_ratio) <= ARGS.ratio_tol;
+    if (!blank && bare(info) && info.at && recent(info) && card) {
+      let again = info;
+      if (confirm) {
+        await sleep(Math.min(3000, nsmLeft()));
+        again = await postInfo(pg, code);
+        if (mine(again)) return again;
+      }
+      if (bare(again)) blank = { code: info.code, blank: true, ratio: info.ratio, at: info.at };
+    }
   }
-  return null;
+  return blank;
 }
 """
 )
@@ -182,24 +218,32 @@ return { me };
 # 회차 안 예외(글이 안 열림·화면 요소 없음·시간 초과)는 그 회차만 '못 찾음'으로 본다(스레드 makeChecker와 같은 규칙).
 # 요청 제한·로그인·계정 불일치는 다시 열수록 나빠지니 삼키지 않고 반복을 끝낸다(C67 리뷰).
 # 글 하나를 여는 데 약 10초. 못 찾았을 때 증거를 찍을 25초는 남긴다(120초 강제 종료 전에).
-_JS_FIND_LOOP = r"""  const findOnce = async () => {
-    try { return await findMine(pg, 2); } catch (e) {
+_JS_FIND_LOOP = r"""  // 본문 없는 후보(blank)에서는 멈추지 않는다: 본문이 늦게 뜨는 정상 글일 수 있어, 문구 글을 끝까지 찾고
+  // 예산이 끝나도 없을 때만 그 후보를 돌려준다(C70 리뷰). 반복 중에는 다시 읽기(confirm)도 하지 않는다
+  let blankSeen = null;
+  const findOnce = async () => {
+    try {
+      const r = await findMine(pg, 2, false);
+      if (r && r.blank) { blankSeen = r; return null; }
+      return r;
+    } catch (e) {
       if (e && ['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e;
       return null;
     }
   };
   const wait = Math.min(ARGS.find_ms, nsmLeft() - 25000);
-  const mine = ARGS.probe && wait > 0 ? await nsmUntil(async () => (nsmLeft() > 25000 ? await findOnce() : null), wait, 3000) : null;
+  const mine = (ARGS.probe && wait > 0 ? await nsmUntil(async () => (nsmLeft() > 25000 ? await findOnce() : null), wait, 3000) : null) || blankSeen;
 """
 
 _PUBLISH = (
     JS_IG
+    + JS_CAPTION
     + r"""
 const pg = await nsmOpen('https://www.instagram.com/');
 await nsmAssertHandle(pg, readHandle);
 // 멱등: 지난 시도가 실제로는 올라갔다면 다시 올리지 않는다
 const before = await findMine(pg, 2);
-if (before) return { code: before.code, ratio: before.ratio, existing: true };
+if (before) return { code: before.code, ratio: before.ratio, existing: true, blank: !!before.blank };
 await pg.goto('https://www.instagram.com/');
 const files = await nsmFiles();
 if (!files.length) throw new NsmError('ui', '인스타그램 게시에는 이미지가 필요함');
@@ -222,9 +266,24 @@ await sleep(800);
 if (!(await nextStep(pg, '자르기'))) throw new NsmError('ui', '자르기 다음 단계로 못 감');
 await sleep(2500);
 if (!(await nextStep(pg, '편집'))) throw new NsmError('ui', '편집 다음 단계로 못 감');
-const cap = await nsmWait(pg.locator('[role="dialog"] [contenteditable="true"]'), 20000);
+await nsmWait(pg.locator('[role="dialog"] [contenteditable="true"]'), 20000);
+// 본문 칸: 이름(aria-label·aria-placeholder·placeholder)에 "문구"·"caption"이 든 칸, 없으면 첫 칸(C70).
+// 2026-12-17 첫 칸에 넣은 본문이 안 들어간 채 공유됐다(글쓰기 창이 바뀐 것으로 봄, incidents/0018)
+const captionBox = async () => {
+  const i = await pg.evaluate(() => {
+    const es = Array.from(document.querySelectorAll('[role="dialog"] [contenteditable="true"]'));
+    const name = (e) => [e.getAttribute('aria-label'), e.getAttribute('aria-placeholder'), e.getAttribute('placeholder')].join(' ');
+    // 2026-12-18 바뀐 창의 본문 칸 이름은 "캡션 추가..."(운영 수정 창에서 확인)
+    return Math.max(0, es.findIndex(e => /문구|캡션|caption/i.test(name(e))));
+  });
+  return pg.locator('[role="dialog"] [contenteditable="true"]').nth(i);
+};
+const cap = await captionBox();
 await cap.click();
-await pg.keyboard.insertText(ARGS.text);
+// 줄 단위로 넣는다: 여러 줄을 insertText 한 번에 넣으면 첫 줄만 남는다(2026-12-18 확인, incidents/0018)
+await nsmTypeLines(pg, ARGS.text);
+// 읽어서 확인(앞 문구 + 마지막 줄): 안 들어갔으면 한 번 다시, 그래도 없으면 Threads 스위치·공유하기를 건드리기 전에 멈춘다
+await nsmEnsureCaption(pg, captionBox, nsmTypeLines);
 // "Threads에 공유" 스위치는 끈다(스레드는 따로 올린다. 켜져 있으면 두 번 올라감)
 const threadsSwitch = async (turnOff) => await pg.evaluate((turnOff) => {
   const isOn = (sw) => sw.getAttribute('aria-checked') === 'true' || sw.checked === true;
@@ -264,7 +323,7 @@ try {
   // 회차 규칙은 _JS_FIND_LOOP. 여기서 못 찾으면 Python이 _VERIFY로 한 번 더 확인한다(C69)
 """
     + _JS_FIND_LOOP
-    + r"""  if (mine) return { code: mine.code, ratio: mine.ratio, posted: true };
+    + r"""  if (mine) return { code: mine.code, ratio: mine.ratio, posted: true, blank: !!mine.blank };
   return { code: '', posted: true, page: await evidence() };
 } catch (e) {
   // 반복을 끝낸 오류 종류(요청 제한·로그인·계정 불일치)를 알려 Python이 두 번째 확인을 건너뛰게 한다(C69 리뷰)
@@ -283,7 +342,7 @@ const pg = await nsmOpen('https://www.instagram.com/');
 await nsmAssertHandle(pg, readHandle);
 """
     + _JS_FIND_LOOP
-    + r"""if (mine) return { code: mine.code, ratio: mine.ratio };
+    + r"""if (mine) return { code: mine.code, ratio: mine.ratio, blank: !!mine.blank };
 return { code: '', page: (nsmLeft() > 6000 ? await nsmEvidence().catch(() => null) : null) };
 """
 )
@@ -633,6 +692,18 @@ def views_pending(text: str, got: dict[str, int | None]) -> bool:
 _probe = post_probe  # 규칙은 aside_common.post_probe 한 곳(스레드와 같음)
 
 
+def _blank_post(data: dict) -> PlatformError:
+    """본문 없는 내 글(일 수 있는 글)이 이미 있다(C70, ADR 0020 개정 2). 다시 올리면 같은 카드가 또 생기고,
+    기다려도 본문이 생기지 않으니 재시도 없는 `ui_changed`로 끝낸다: 원고는 검토로, 알림은 error.
+    새 오류 종류는 만들지 않는다(ADR 0054 표 유지). 사람이 글을 지우거나 본문을 넣은 뒤 다시 승인한다."""
+    code = data.get("code", "")
+    log.error("인스타그램: 본문 없는 내 글을 찾아 다시 올리지 않음(%s)", code)
+    return PlatformError(
+        f"본문 없는 내 글이 이미 올라가 있음(직접 본문을 넣거나 지우세요): {BASE}/p/{code}/",
+        "ui_changed",
+    )
+
+
 def _split_comment_id(external_id: str) -> tuple[str, str]:
     """댓글 ID는 "작성자:댓글ID"(글 페이지의 /c/<댓글ID>/ 링크). "/"는 대시보드 경로를 깨므로 쓰지 않는다."""
     author, _, cid = external_id.partition(":")
@@ -658,8 +729,14 @@ class InstagramAdapter(AsideAdapterBase):
             "probe": _probe(post.text),
             "since": since,
             "find_ms": FIND_AFTER_POST_MS,
+            # 멱등 확인의 "본문 없는 4:5 카드 글" 판정(C70). JS에 숫자를 다시 적지 않는다
+            "card_ratio": CARD_RATIO,
+            "ratio_tol": RATIO_TOLERANCE,
+            "label": VIRTUAL_PERSON_TEXT,  # 본문 있는 우리 글이면 글 페이지에 보이는 표기 줄(리뷰)
         }
         data = self._run(_PUBLISH, args, images) or {}
+        if data.get("blank"):
+            raise _blank_post(data)  # 게시 전이면 올리지 않았고, 게시 뒤면 다시 올리지 않는다
         code = data.get("code", "")
         if data.get("existing"):
             log.warning(
@@ -674,6 +751,8 @@ class InstagramAdapter(AsideAdapterBase):
             # 게시 버튼은 눌렀는데 120초 안에 글을 못 찾음: 확인만 하는 호출을 한 번 더 한다(C69, ADR 0078 개정 2).
             # 첫 호출이 요청 제한·로그인·계정 불일치로 끝났으면 다시 열수록 나빠지니 하지 않는다(리뷰)
             v = self._verify(args, data)
+            if v.get("blank"):
+                raise _blank_post(v)
             if v.get("code"):
                 code = v["code"]
                 log.info("인스타그램: 게시 뒤 두 번째 확인에서 글을 찾음(%s)", code)
@@ -706,7 +785,7 @@ class InstagramAdapter(AsideAdapterBase):
 
         그 밖의 오류(화면 요소 없음 등)는 '확인 실패'(일시적)로 바꾼다. 글은 이미 올라갔을 수 있어
         `ui_changed`로 게시를 포기하면 안 된다: 재시도의 멱등 확인이 글을 찾는다(리뷰). 증거는 첫 호출 화면."""
-        keys = ("probe", "since")
+        keys = ("probe", "since", "card_ratio", "ratio_tol", "label")
         try:
             v = self._run(_VERIFY, {**{k: args[k] for k in keys}, "find_ms": FIND_AFTER_POST_MS})
         except (RateLimitedError, LoginRequiredError, AccountMismatchError):

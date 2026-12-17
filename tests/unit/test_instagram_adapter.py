@@ -512,3 +512,65 @@ def test_no_second_verify_after_stop_error_c69(tmp_path, clock, stop) -> None:
         a.publish(_post(media))
     assert len(a.repl.calls) == 1
     assert ei.value.kind == "transient" and _evidence_text(ei.value) == "첫 호출 화면"
+
+
+# --- C70: 본문 없는 내 글은 다시 올리지 않는다(incidents/0018) --------------------------------
+
+_BLANK_URL = "https://www.instagram.com/p/DhB1b_8I6q_/"
+
+
+def _assert_blank_error(err: PlatformError) -> None:
+    assert err.kind == "ui_changed"  # 재시도 없음: 원고는 검토로(ADR 0054 표 그대로)
+    assert "본문 없는 내 글이 이미 올라가 있음" in str(err) and _BLANK_URL in str(err)
+    assert "게시를 확인하지 못함" not in str(err)  # _unverified(일시적 재시도)가 아니다
+    assert err.evidence_dir is None
+
+
+def test_blank_post_before_publishing_is_not_posted_again_c70(tmp_path, clock) -> None:
+    data = {"code": "DhB1b_8I6q_", "ratio": 0.8, "existing": True, "blank": True}
+    a, media = _adapter(tmp_path, clock, data=Replies([data]))
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    _assert_blank_error(ei.value)
+    assert len(a.repl.calls) == 1
+
+
+def test_blank_post_after_publishing_is_not_retried_c70(tmp_path, clock) -> None:
+    data = {"code": "DhB1b_8I6q_", "ratio": 0.8, "posted": True, "blank": True}
+    a, media = _adapter(tmp_path, clock, data=Replies([data]))
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    _assert_blank_error(ei.value)
+    assert len(a.repl.calls) == 1
+
+
+def test_blank_post_found_by_second_check_is_not_retried_c70(tmp_path, clock) -> None:
+    replies = Replies(
+        [
+            {"posted": True, "code": "", "page": _PAGE1},
+            {"code": "DhB1b_8I6q_", "ratio": 0.8, "blank": True},
+        ]
+    )
+    a, media = _adapter(tmp_path, clock, data=replies)
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    _assert_blank_error(ei.value)
+    assert len(a.repl.calls) == 2
+
+
+def test_card_ratio_rule_is_passed_to_both_scripts_c70(tmp_path, clock) -> None:
+    replies = Replies([{"posted": True, "code": ""}, {"code": "Cnew", "ratio": 0.8}])
+    a, media = _adapter(tmp_path, clock, data=replies)
+    a.publish(_post(media))
+    for _, args, _ in a.repl.calls:
+        assert (args["card_ratio"], args["ratio_tol"]) == (0.8, 0.03)
+
+
+def test_caption_not_entered_is_a_screen_change_c70(tmp_path, clock) -> None:
+    """공유 전 본문 확인 실패(JS 'ui')는 재시도 없는 화면 변경이다. 공유하기 전이라 올라간 글은 없다."""
+    err = AsideError("본문 칸에 글자가 들어가지 않아 공유하지 않음(입력 칸 1개: -/-)", code="ui")
+    a, media = _adapter(tmp_path, clock, error=err)
+    with pytest.raises(PlatformError) as ei:
+        a.publish(_post(media))
+    assert ei.value.kind == "ui_changed" and "본문 칸에 글자가 들어가지 않아" in str(ei.value)
+    assert len(a.repl.calls) == 1

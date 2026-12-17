@@ -108,7 +108,8 @@ def test_instagram_publish_retries_find_after_share_c67() -> None:  # (1)
     )
     # 회차 안 예외는 그 회차만 '못 찾음'(바깥 catch로 빠져 반복이 끝나지 않게)
     find_once = _between(js, "const findOnce", "\n  };")
-    assert "try { return await findMine(pg, 2); } catch" in find_once and "return null" in find_once
+    # C70: 본문 없는 후보에서는 멈추지 않고(blankSeen) 끝까지 찾는다
+    assert "const r = await findMine(pg, 2, false);" in find_once and "return null" in find_once
     # 요청 제한·로그인·계정 불일치는 삼키지 않는다(다시 열수록 나빠짐, 리뷰 반영)
     assert "['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e" in find_once
     # 옛 한 번짜리 확인은 없다
@@ -150,7 +151,7 @@ def test_instagram_verify_script_reuses_find_loop_c69() -> None:
     assert "['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e" in find_once
     # 프로필·글 페이지 goto는 마감 기반 시간 제한(JS_IG 공통)
     assert "{ timeout: Math.max(1000, Math.min(30000, nsmLeft() - 10000)) }" in js
-    assert "return { code: mine.code, ratio: mine.ratio }" in js
+    assert "return { code: mine.code, ratio: mine.ratio, blank: !!mine.blank }" in js  # C70: blank
     assert "return { code: '', page:" in js and "nsmEvidence()" in js
     # 같은 문자열을 _PUBLISH와 나눠 쓴다
     assert instagram._JS_FIND_LOOP in js and instagram._JS_FIND_LOOP in instagram._PUBLISH
@@ -161,3 +162,123 @@ def test_instagram_publish_reports_stop_code_c69() -> None:
     js = instagram._PUBLISH
     tail = js[js.rindex("} catch (e) {") :]
     assert "posted: 'unknown', stop: (e && e.code) || ''" in tail
+
+
+# --- C70: 본문 없는 중복 게시 막기(incidents/0018) ---------------------------------------
+
+
+def test_instagram_caption_is_checked_before_threads_switch_and_share_c70() -> None:
+    js = instagram._PUBLISH
+    order = [
+        "await nsmTypeLines(pg, ARGS.text);",  # 줄 단위 넣기(2026-12-18 확인)
+        "await nsmEnsureCaption(pg, captionBox, nsmTypeLines);",
+        "await threadsSwitch(true);",
+        "clickDialogButton(pg, '공유하기')",
+    ]
+    pos = [js.index(s) for s in order]
+    assert pos == sorted(pos)
+    assert "async function nsmEnsureCaption" in js  # JS_CAPTION을 붙였다
+
+
+def test_instagram_caption_box_prefers_named_field_c70() -> None:
+    box = _between(instagram._PUBLISH, "const captionBox", "const cap = await captionBox();")
+    assert "/문구|캡션|caption/i" in box  # "캡션 추가..."(2026-12-18 실제 이름)
+    assert "aria-label" in box and "aria-placeholder" in box and "'placeholder'" in box
+    assert "Math.max(0, es.findIndex(" in box  # 없으면 첫 칸
+
+
+def test_caption_retype_and_stop_c70() -> None:
+    js = aside_common.JS_CAPTION
+    retry = _between(js, "async function nsmEnsureCaption", "\n}")
+    seq = [
+        "await box.click();",
+        "press('Control+A')",
+        "press('Backspace')",
+        # 인스타그램(type=nsmTypeLines)은 fill 없이 줄 단위로, 스레드는 fill(거절되면 insertText 한 번)
+        "if (type) await type(pg, ARGS.text);",
+        "try { await box.fill(ARGS.text); } catch (e) { await pg.keyboard.insertText(ARGS.text); }",
+        "throw new NsmError('ui', '본문 칸에 글자가 들어가지 않아 공유하지 않음(' + (await nsmEditableInfo(pg))",
+    ]
+    pos = [retry.index(s) for s in seq]
+    assert pos == sorted(pos)
+    assert (
+        retry.count("nsmCaptionHas(await findBox())") == 2
+    )  # 처음 읽기 + 다시 넣은 뒤 읽기(칸을 다시 찾음)
+    assert "ARGS.probe || nsmBodyFold(ARGS.text).slice(0, 10)" in js
+    # post_probe와 같은 규칙: 해시태그 줄을 빼고 공백 접기(리뷰)
+    assert "!x.startsWith('#')" in js and "replace(/\\s+/g, ' ')" in js
+
+
+def test_threads_caption_is_checked_after_images_before_post_button_c70() -> None:
+    js = threads._PUBLISH
+    order = [
+        "await pg.keyboard.insertText(ARGS.text);",
+        "setInputFiles(files)",
+        "'이미지 미리보기가 나타나지 않음'",
+        "await nsmEnsureCaption(pg, async () => dlg.locator('[contenteditable=\"true\"]').first());",
+        "nsmClickText(dlg, '게시')",
+    ]
+    pos = [js.index(s) for s in order]
+    assert pos == sorted(pos)
+    assert "async function nsmEnsureCaption" in js
+
+
+def test_instagram_find_mine_blank_candidate_c70() -> None:
+    fm = _between(instagram.JS_IG, "async function findMine", "\n  return blank;")
+    assert "Math.abs(info.ratio - ARGS.card_ratio) <= ARGS.ratio_tol" in fm
+    assert "0.8" not in fm and "0.03" not in fm  # 숫자는 Python이 넘긴다
+    # 본문 없음 = 표기 줄이 글 페이지에 없음(표기 인자가 없으면 캡션 칸이 빔)
+    assert "(ARGS.label ? !info.labeled : info.text === '')" in fm
+    assert "bare(info) && info.at && recent(info) && card" in fm
+    # 문구 글은 바로 돌려주고(우선), 본문 없는 글은 다시 읽어 확인한 첫 후보만 끝에 돌려준다
+    assert fm.index("if (mine(info)) return info;") < fm.index(
+        "blank = { code: info.code, blank: true"
+    )
+    assert "if (confirm) {" in fm and "again = await postInfo(pg, code);" in fm
+
+
+def test_find_loop_does_not_stop_on_a_blank_candidate_c70() -> None:
+    loop = instagram._JS_FIND_LOOP
+    assert "if (r && r.blank) { blankSeen = r; return null; }" in loop
+    assert ": null) || blankSeen;" in loop
+
+
+def test_instagram_post_info_reads_time_without_caption_c70() -> None:
+    info = _between(instagram.JS_IG, "async function postInfo", "async function latestCodes")
+    fallback = info[info.index("if (!capAt)") :]
+    assert "main time" in fallback and "!t.closest('a[href*=\"/c/\"]')" in fallback
+
+
+def test_instagram_scripts_pass_blank_flag_c70() -> None:
+    assert "existing: true, blank: !!before.blank" in instagram._PUBLISH
+    assert "posted: true, blank: !!mine.blank" in instagram._PUBLISH
+    assert "{ code: mine.code, ratio: mine.ratio, blank: !!mine.blank }" in instagram._VERIFY
+
+
+def test_instagram_types_caption_line_by_line_c70() -> None:
+    js = instagram._PUBLISH
+    share = js[js.index("const cap = await captionBox();") : js.index("await threadsSwitch(true);")]
+    assert "insertText(ARGS.text)" not in share  # 여러 줄 한 번 넣기는 첫 줄만 남는다
+    lines = _between(aside_common.JS_CAPTION, "async function nsmTypeLines", "\n}")
+    assert "replace(/\\r\\n/g, '\\n').split('\\n')" in lines
+    assert "if (i > 0) await pg.keyboard.press('Enter');" in lines
+    assert "if (lines[i]) await pg.keyboard.insertText(lines[i]);" in lines
+
+
+def test_threads_keeps_single_insert_text_c70() -> None:
+    """스레드는 기존 insertText로 정상 동작한다: 1차 입력은 그대로, 본문 확인(앞+끝 줄)만 받는다."""
+    js = threads._PUBLISH
+    assert "await pg.keyboard.insertText(ARGS.text);" in js
+    assert "await nsmTypeLines(" not in js
+    assert (
+        "await nsmEnsureCaption(pg, async () => dlg.locator('[contenteditable=\"true\"]').first());"
+        in js
+    )
+
+
+def test_caption_check_reads_the_last_line_too_c70() -> None:
+    js = aside_common.JS_CAPTION
+    has = _between(js, "async function nsmCaptionHas", "\n}")
+    assert "t.includes(nsmCaptionWant()) && t.includes(nsmCaptionTail())" in has
+    tail = _between(js, "function nsmCaptionTail", "\n}")
+    assert "!x.startsWith('#')" in tail and "slice(0, 40)" in tail and "ls[ls.length - 1]" in tail
