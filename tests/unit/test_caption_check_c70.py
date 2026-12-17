@@ -18,6 +18,7 @@ import pytest
 from nsm.adapters.drivers.aside import AsideError, build_script, parse_output
 from nsm.adapters.platforms import instagram as IG
 from nsm.adapters.platforms.aside_common import JS_CAPTION
+from nsm.domain.labels import VIRTUAL_PERSON_TEXT
 
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node 없음")
@@ -125,45 +126,94 @@ def test_without_probe_the_first_ten_folded_characters_are_expected() -> None:
     assert not r["ok"] and r["code"] == "ui"
 
 
+def test_hashtag_line_inside_the_body_does_not_break_the_check() -> None:
+    """리뷰: probe는 해시태그 줄을 뺀 본문이다. 화면 글도 같은 규칙으로 접어 비교해야 맞는다."""
+    from nsm.adapters.platforms.aside_common import post_probe
+
+    text = f"{VIRTUAL_PERSON_TEXT}\n짧은 소개\n#태그\n나머지 문장이 여기에 이어집니다\n#홈카페"
+    probe = post_probe(text)
+    assert probe == "짧은 소개 나머지 문장이 여기에 이어집니다"
+    body = JS_CAPTION + _BOX.replace("__SCN__", json.dumps({"start": text}))
+    r = _run(body, {"text": text, "probe": probe})
+    assert r["ok"] and r["log"] == []
+
+
 # --- 멱등 확인: 문구 글 우선, 본문 없는 새 카드 글 -----------------------------------------
 
 SINCE = "2026-12-14T00:00:00+00:00"
 NEW = "2026-12-17T00:00:00.000Z"
 OLD = "2026-12-13T00:00:00.000Z"
 
-# postInfo·latestCodes를 가짜로 바꿔 findMine만 돌린다
+# postInfo·latestCodes를 가짜로 바꿔 findMine만 돌린다. READS[code]가 있으면 두 번째 읽기부터 그 값
 _FIND = r"""
 const POSTS = __POSTS__;
+const READS = __READS__;
+const seen = {};
 latestCodes = async (pg, n) => POSTS.map(p => p.code).slice(0, n);
-postInfo = async (pg, code) => POSTS.find(p => p.code === code);
-return await findMine({}, 2);
+postInfo = async (pg, code) => {
+  seen[code] = (seen[code] || 0) + 1;
+  return seen[code] > 1 && READS[code] ? READS[code] : POSTS.find(p => p.code === code);
+};
+const r = await findMine({}, 2, __CONFIRM__);
+return { r, seen };
 """
 
 
-def _find(posts: list[dict[str, Any]], probe: str = PROBE) -> Any:
+def _find(posts, probe: str = PROBE, reads=None, confirm: bool = True, label=True) -> Any:
     # JS_IG의 함수 선언은 다시 대입할 수 있다(function 선언)
-    body = IG.JS_IG + _FIND.replace("__POSTS__", json.dumps(posts))
+    body = IG.JS_IG + (
+        _FIND.replace("__POSTS__", json.dumps(posts))
+        .replace("__READS__", json.dumps(reads or {}))
+        .replace("__CONFIRM__", "true" if confirm else "false")
+    )
     args = {
         "probe": probe,
         "since": SINCE,
         "card_ratio": IG.CARD_RATIO,
         "ratio_tol": IG.RATIO_TOLERANCE,
+        "label": VIRTUAL_PERSON_TEXT if label else "",
     }
-    return _run(body, args)
+    out = _run(body, args)
+    return out["r"], out["seen"]
 
 
-def _post(code: str, text: str = "", at: str | None = NEW, ratio: float | None = 0.8) -> dict:
-    return {"code": code, "text": text, "at": at, "ratio": ratio}
+def _post(code, text="", at=NEW, ratio=0.8, labeled=None) -> dict:
+    # labeled: 글 페이지에 우리 표기 줄이 보이나. 기본은 "본문이 있으면 보임"
+    return {
+        "code": code,
+        "text": text,
+        "at": at,
+        "ratio": ratio,
+        "labeled": bool(text) if labeled is None else labeled,
+    }
 
 
-def test_blank_new_card_post_is_a_candidate() -> None:
-    r = _find([_post("B1"), _post("OLD1", "다른 글", at=OLD)])
+def test_blank_new_card_post_is_a_candidate_after_a_second_read() -> None:
+    r, seen = _find([_post("B1"), _post("OLD1", "다른 글", at=OLD)])
     assert r == {"code": "B1", "blank": True, "ratio": 0.8, "at": NEW}
+    assert seen["B1"] == 2  # 본문이 늦게 뜬 것일 수 있어 한 번 더 읽었다(리뷰)
+
+
+def test_caption_that_appears_on_the_second_read_is_mine() -> None:
+    late = _post("B1", f"nonsleepmarketer {VIRTUAL_PERSON_TEXT} {PROBE}")
+    r, _ = _find([_post("B1")], reads={"B1": late})
+    assert r["code"] == "B1" and not r.get("blank")
+
+
+def test_without_confirm_there_is_no_second_read() -> None:
+    r, seen = _find([_post("B1")], confirm=False)
+    assert r["blank"] and seen["B1"] == 1
 
 
 def test_probe_post_wins_over_an_earlier_blank_post() -> None:
-    r = _find([_post("B1"), _post("P2", f"nonsleepmarketer {PROBE} #홈카페")])
+    r, _ = _find([_post("B1"), _post("P2", f"nonsleepmarketer {PROBE} #홈카페")])
     assert r["code"] == "P2" and not r.get("blank")
+
+
+def test_blank_is_judged_by_the_label_not_only_the_caption_box() -> None:
+    """리뷰: 캡션 칸 찾기가 빗나가 다른 칸 글을 읽어도(본문 없는 글) 표기 줄이 없으면 본문 없음이다."""
+    r, _ = _find([_post("B1", text="nonsleepmarketer 좋아요 3개 1일", labeled=False)])
+    assert r["blank"]
 
 
 @pytest.mark.parametrize(
@@ -173,15 +223,21 @@ def test_probe_post_wins_over_an_earlier_blank_post() -> None:
         _post("B1", at=None),  # 시각 없음
         _post("B1", ratio=1.0),  # 4:5 카드가 아님
         _post("B1", ratio=None),  # 이미지 비율 모름
-        _post("B1", text="사람이 쓴 다른 글"),  # 본문 있음(다른 글)
+        _post("B1", text="우리 다른 원고", labeled=True),  # 표기 있는 다른 우리 글
+        _post("B1", text="", labeled=True),  # 캡션 칸을 못 찾았지만 표기가 보임(리뷰: 본문 있는 글)
     ],
 )
 def test_blank_rules_ignore_other_posts(post) -> None:
-    assert _find([post]) is None
+    assert _find([post])[0] is None
+
+
+def test_without_label_arg_falls_back_to_empty_caption() -> None:
+    assert _find([_post("B1", text="다른 글", labeled=False)], label=False)[0] is None
+    assert _find([_post("B1")], label=False)[0]["blank"]
 
 
 def test_no_probe_means_no_idempotency_check_as_before() -> None:
-    assert _find([_post("B1")], probe="") is None
+    assert _find([_post("B1")], probe="")[0] is None
 
 
 # postInfo 안의 화면 읽기를 가짜 document로: 캡션 칸이 없는(본문 없는) 글도 시각을 읽는다
@@ -198,6 +254,7 @@ globalThis.document = {
     if (sel === 'main time') return SCN.times.map(t => time(t[0], t[1]));
     return [];
   },
+  querySelector(sel) { return sel === 'main' ? { innerText: SCN.main || '' } : null; },
 };
 const pg = {
   goto: async () => {},
@@ -209,14 +266,20 @@ return await postInfo(pg, 'B1');
 """
 
 
-def _info(times: list[list[Any]]) -> dict:
-    body = IG.JS_IG + _INFO.replace("__SCN__", json.dumps({"times": times}))
-    return _run(body, {"handle": "nonsleepmarketer"})
+def _info(times: list[list[Any]], main: str = "nonsleepmarketer\n아직 댓글이 없습니다.") -> dict:
+    body = IG.JS_IG + _INFO.replace("__SCN__", json.dumps({"times": times, "main": main}))
+    return _run(body, {"handle": "nonsleepmarketer", "label": VIRTUAL_PERSON_TEXT})
 
 
 def test_post_without_caption_still_reports_its_time() -> None:
     r = _info([[NEW, False]])
     assert r["text"] == "" and r["at"] == NEW and r["ratio"] == pytest.approx(0.8)
+    assert r["labeled"] is False
+
+
+def test_label_anywhere_on_the_post_page_counts() -> None:
+    r = _info([[NEW, False]], main=f"nonsleepmarketer\n{VIRTUAL_PERSON_TEXT}\n\n본문")
+    assert r["labeled"] is True
 
 
 def test_post_time_skips_comment_times() -> None:

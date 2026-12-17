@@ -71,7 +71,7 @@
 - 배경: 2026-12-17 인스타그램 글쓰기 창의 첫 입력 칸(`[role="dialog"] [contenteditable="true"]`)에 `insertText`한 본문이 들어가지 않은 채 공유됐다. 같은 카드가 본문 없이 네 번 올라갔다(incidents/0018, 증거 `instagram-20261217-{082124,100643,144535}`). 우리 코드는 12-12부터 그대로라 글쓰기 창이 바뀐 것으로 본다.
 - 결정
   - 공통 조각 `aside_common.JS_CAPTION`의 `nsmEnsureCaption(pg, findBox)`를 쓴다.
-    - 칸의 `innerText`를 공백 접어 읽고, 기대 문구(`ARGS.probe`, 비면 본문을 공백 접은 앞 10자)가 있는지 본다.
+    - 칸의 `innerText`를 `post_probe`와 같은 규칙(줄마다 다듬고 빈 줄·`#` 줄 빼고 공백 접기)으로 읽는다. 그리고 기대 문구(`ARGS.probe`, 비면 같은 규칙으로 접은 본문 앞 10자)가 있는지 본다. 본문 중간에 해시태그 줄이 있어도 맞게 비교하기 위해서다(리뷰 반영).
     - 없으면 한 번만 다시 넣는다: 칸을 다시 찾아 클릭 → Control+A → Backspace → `fill`(편집기가 거절하면 `insertText`).
     - 그래도 없으면 `NsmError('ui', '본문 칸에 글자가 들어가지 않아 공유하지 않음(입력 칸 N개: 이름 목록)')`으로 멈춘다. `aside.py`가 스크립트 오류 때 화면을 증거로 붙인다. 화면 변경이라 재시도 없이 검토로 가고, "화면 변경" 알림이 온다.
   - 인스타그램: 본문 칸은 이름(`aria-label`·`aria-placeholder`·`placeholder`)에 "문구"나 "caption"(대소문자 무시)이 든 칸, 없으면 첫 칸이다. 확인은 Threads 스위치·공유하기를 건드리기 전에 한다.

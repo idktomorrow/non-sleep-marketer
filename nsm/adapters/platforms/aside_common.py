@@ -331,11 +331,13 @@ class AsideAdapterBase:
 # 한 번만 다시 넣고(칸을 다시 찾아 비운 뒤 fill, 편집기가 fill을 거절하면 insertText), 그래도 없으면
 # 게시 버튼을 누르기 전에 'ui'로 멈춘다(화면 변경: 재시도 없이 검토로, aside.py가 화면을 증거로 붙인다).
 JS_CAPTION = r"""
-const nsmFold = (s) => String(s || '').replace(/\s+/g, ' ');
-function nsmCaptionWant() { return ARGS.probe || nsmFold(ARGS.text).trim().slice(0, 10); }
+// post_probe와 같은 규칙으로 접는다: 줄마다 다듬고 빈 줄·'#'로 시작하는 줄(해시태그)을 빼고 공백 한 칸.
+// probe는 해시태그 줄을 뺀 본문이라, 화면 글에 해시태그 줄이 끼어 있으면 그대로는 안 맞는다(C70 리뷰)
+const nsmBodyFold = (s) => String(s || '').split('\n').map(x => x.trim()).filter(x => x && !x.startsWith('#')).join(' ').replace(/\s+/g, ' ');
+function nsmCaptionWant() { return ARGS.probe || nsmBodyFold(ARGS.text).slice(0, 10); }
 async function nsmCaptionHas(box) {
   const t = await box.evaluate(e => e.innerText).catch(() => '');
-  return nsmFold(t).includes(nsmCaptionWant());
+  return nsmBodyFold(t).includes(nsmCaptionWant());
 }
 async function nsmEditableInfo(pg) {
   return await pg.evaluate(() => {

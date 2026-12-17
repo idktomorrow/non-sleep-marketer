@@ -108,7 +108,8 @@ def test_instagram_publish_retries_find_after_share_c67() -> None:  # (1)
     )
     # 회차 안 예외는 그 회차만 '못 찾음'(바깥 catch로 빠져 반복이 끝나지 않게)
     find_once = _between(js, "const findOnce", "\n  };")
-    assert "try { return await findMine(pg, 2); } catch" in find_once and "return null" in find_once
+    # C70: 본문 없는 후보에서는 멈추지 않고(blankSeen) 끝까지 찾는다
+    assert "const r = await findMine(pg, 2, false);" in find_once and "return null" in find_once
     # 요청 제한·로그인·계정 불일치는 삼키지 않는다(다시 열수록 나빠짐, 리뷰 반영)
     assert "['ratelimit', 'login', 'mismatch'].includes(e.code)) throw e" in find_once
     # 옛 한 번짜리 확인은 없다
@@ -201,8 +202,9 @@ def test_caption_retype_and_stop_c70() -> None:
     assert (
         retry.count("nsmCaptionHas(await findBox())") == 2
     )  # 처음 읽기 + 다시 넣은 뒤 읽기(칸을 다시 찾음)
-    assert "ARGS.probe || nsmFold(ARGS.text).trim().slice(0, 10)" in js
-    assert "replace(/\\s+/g, ' ')" in js
+    assert "ARGS.probe || nsmBodyFold(ARGS.text).slice(0, 10)" in js
+    # post_probe와 같은 규칙: 해시태그 줄을 빼고 공백 접기(리뷰)
+    assert "!x.startsWith('#')" in js and "replace(/\\s+/g, ' ')" in js
 
 
 def test_threads_caption_is_checked_after_images_before_post_button_c70() -> None:
@@ -221,14 +223,22 @@ def test_threads_caption_is_checked_after_images_before_post_button_c70() -> Non
 
 def test_instagram_find_mine_blank_candidate_c70() -> None:
     fm = _between(instagram.JS_IG, "async function findMine", "\n  return blank;")
-    assert "info.text === ''" in fm and "info.at && recent && card" in fm
     assert "Math.abs(info.ratio - ARGS.card_ratio) <= ARGS.ratio_tol" in fm
     assert "0.8" not in fm and "0.03" not in fm  # 숫자는 Python이 넘긴다
-    # 문구 글은 바로 돌려주고(우선), 본문 없는 글은 첫 후보만 기억했다가 끝에 돌려준다
-    assert fm.index("if (info.text.includes(ARGS.probe)") < fm.index(
+    # 본문 없음 = 표기 줄이 글 페이지에 없음(표기 인자가 없으면 캡션 칸이 빔)
+    assert "(ARGS.label ? !info.labeled : info.text === '')" in fm
+    assert "bare(info) && info.at && recent(info) && card" in fm
+    # 문구 글은 바로 돌려주고(우선), 본문 없는 글은 다시 읽어 확인한 첫 후보만 끝에 돌려준다
+    assert fm.index("if (mine(info)) return info;") < fm.index(
         "blank = { code: info.code, blank: true"
     )
-    assert "if (!blank &&" in fm
+    assert "if (confirm) {" in fm and "again = await postInfo(pg, code);" in fm
+
+
+def test_find_loop_does_not_stop_on_a_blank_candidate_c70() -> None:
+    loop = instagram._JS_FIND_LOOP
+    assert "if (r && r.blank) { blankSeen = r; return null; }" in loop
+    assert ": null) || blankSeen;" in loop
 
 
 def test_instagram_post_info_reads_time_without_caption_c70() -> None:
