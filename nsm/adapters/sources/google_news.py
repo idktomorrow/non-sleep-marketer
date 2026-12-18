@@ -249,6 +249,21 @@ class GoogleNewsSource:
         else:
             self._sleep(1.0)
 
+    def _stopping(self) -> bool:
+        return self._pacer is not None and self._pacer.is_stopping()
+
+    def _retry_wait(self) -> bool:
+        """다시 시도하기 전 3초 쉰다. 끄는 중이면(쉬는 중에 꺼져도) False. 실제 대기는 Pacer처럼
+        끄기 신호(stop_event)로 바로 깬다(C66)."""
+        if self._stopping():
+            return False
+        event = getattr(self._pacer, "stop_event", None)
+        if event is not None and self._sleep is time.sleep:
+            event.wait(RETRY_WAIT_S)
+        else:
+            self._sleep(RETRY_WAIT_S)
+        return not self._stopping()
+
     def _http_get(self, url: str) -> str:
         r = self.client.get(url, headers=UA)
         r.raise_for_status()
@@ -272,9 +287,8 @@ class GoogleNewsSource:
                 except Exception as e:
                     if not _retryable(e):
                         raise
-                    if self._pacer is not None and self._pacer.is_stopping():
+                    if not self._retry_wait():
                         break  # 끄는 중이면 다시 시도하지 않고 나간다(C66)
-                    self._sleep(RETRY_WAIT_S)
                     retried = True
                     xml = self._fetch(url)
                 items += parse_news_rss(

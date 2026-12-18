@@ -252,3 +252,26 @@ def test_collect_stops_instead_of_retrying_when_shutting_down_c71(clock) -> None
     src = GoogleNewsSource(clock, fetch=fetch, sleep=sleeps.append, pacer=pacer)
     assert src.collect(["a", "b"], 5) == []
     assert len(calls) == 1 and sleeps == []  # 다시 시도도, 다음 주제도 없다
+
+
+def test_collect_skips_retry_when_stopped_during_wait_c71(clock) -> None:
+    import threading
+    import time
+
+    from nsm.adapters.sources.common import Pacer
+
+    stop = threading.Event()
+    fetch, calls = _flaky("", [429, 429])
+    # 쉬는 중에 끄기: 두 번째 요청을 보내지 않는다
+    src = GoogleNewsSource(
+        clock, fetch=fetch, sleep=lambda s: stop.set(), pacer=Pacer(1.0, 2.0, stop_event=stop)
+    )
+    assert src.collect(["a"], 5) == [] and len(calls) == 1
+    # 실제 time.sleep이면 끄기 신호로 바로 깬다(3초를 다 기다리지 않음)
+    stop2 = threading.Event()
+    fetch, calls = _flaky("", [429, 429])
+    src = GoogleNewsSource(clock, fetch=fetch, pacer=Pacer(1.0, 2.0, stop_event=stop2))
+    threading.Timer(0.2, stop2.set).start()
+    t0 = time.monotonic()
+    assert src.collect(["a"], 5) == []
+    assert time.monotonic() - t0 < 2.0 and len(calls) == 1
