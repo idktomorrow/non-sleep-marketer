@@ -5,12 +5,16 @@
   jev와 비교한 결과 10건 묶음·1건씩 모두 jev와 거의 같았다(ADR 0048).
 - 429(한도)·5xx(과부하)·연결 오류는 기다렸다 다시 보낸다. 그래도 안 되면 AdapterError → 다음 분류기로 넘어간다.
 - 키는 헤더로만 보내고 오류 문구에 남기지 않는다.
+- 실패 응답은 원문 JSON 대신 `error.status`와 `error.message` 첫 문장만 한 줄로 요약한다(C71). 알림이 120자에서
+  잘려도 뜻이 남게. `HTTP <코드>`와 `API_KEY_INVALID` 글자는 키 오류 감지(`key_watch.looks_like_key_error`)가
+  보므로 반드시 남긴다.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import Any
 
@@ -25,6 +29,11 @@ BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 BATCH = 10
 TEXT_LIMIT = 1500  # 한 건에서 보내는 글자 수(제목 + 본문 앞부분이면 판정에 충분)
 RETRY_WAITS = (20, 40, 60)  # 429·5xx·연결 오류 때 기다리는 초(무료 구간 분당 한도에 맞춤)
+MESSAGE_LIMIT = 120  # 실패 문구에 남기는 구글 설명(또는 JSON 아닌 응답) 글자 수
+# 자주 보는 실패는 짧은 한국어 설명을 앞에 붙인다(C71)
+HINTS = {503: "구글 서버 일시 과부하", 429: "구글 요청 한도 초과"}
+KEY_HINT = "Gemini 키가 틀림"
+_SENTENCE = re.compile(r"(.+?)[.!?](?:\s|$)")
 SYSTEM = (
     "You are a precise text classifier for a Korean social media marketing tool. "
     "For each item pick exactly one label from the allowed list and give a calibrated "
@@ -51,6 +60,38 @@ def _schema(labels: list[str]) -> dict[str, Any]:
         },
         "required": ["items"],
     }
+
+
+def _first_sentence(message: str) -> str:
+    text = " ".join(message.split())
+    m = _SENTENCE.match(text)
+    return (m.group(1) if m else text)[:MESSAGE_LIMIT]
+
+
+def _describe_failure(status: int, text: str) -> str:
+    """실패 응답 → 한 줄 요약. 예: `구글 서버 일시 과부하 · HTTP 503 UNAVAILABLE: This model is ...`.
+
+    JSON이 아니면 앞 120자를 공백만 정리해 쓴다. 400 키 오류는 `error.status`가 INVALID_ARGUMENT라도
+    `API_KEY_INVALID` 글자를 붙인다(키 오류 감지가 이 글자를 본다)."""
+    word, message = "", ""
+    try:
+        data = json.loads(text)
+        if isinstance(data, list) and data:  # 일부 응답은 [{"error": ...}] 모양
+            data = data[0]
+        err = data["error"]
+        if not isinstance(err, dict):
+            raise TypeError
+        word = str(err.get("status") or "").strip()
+        message = _first_sentence(str(err.get("message") or ""))
+    except (ValueError, KeyError, IndexError, TypeError):
+        word, message = "", " ".join(text[:MESSAGE_LIMIT].split())
+    key_bad = status == 400 and ("API_KEY_INVALID" in text or "API key not valid" in text)
+    if key_bad and "API_KEY_INVALID" not in f"{word} {message}":
+        word = f"{word} API_KEY_INVALID".strip()
+    head = f"HTTP {status} {word}".strip()
+    line = f"{head}: {message}" if message else head
+    hint = KEY_HINT if key_bad else HINTS.get(status, "")
+    return f"{hint} · {line}" if hint else line
 
 
 class GeminiClassifier:
@@ -132,7 +173,7 @@ class GeminiClassifier:
             else:
                 if r.status_code == 200:
                     return r.json()
-                last = f"HTTP {r.status_code}: " + " ".join(r.text[:200].split())
+                last = _describe_failure(r.status_code, r.text)
                 transient = r.status_code == 429 or r.status_code >= 500
             if not transient or attempt >= len(self._retry_waits):
                 break

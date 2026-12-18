@@ -104,3 +104,88 @@ def test_persistent_rate_limit_and_bad_responses_raise() -> None:
         "K", "m", client=_client(lambda r: _ok([{"i": 0, "label": "b", "confidence": 2}]))
     )
     assert c.classify("x", ["a", "b"], "q").confidence == 1.0  # 신뢰도는 0~1로 자른다
+
+
+# ------------------------------------------------------------------ 실패 문구(C71)
+
+_OVERLOAD = {
+    "error": {
+        "code": 503,
+        "message": "This model is currently experiencing high demand. Spikes in demand are "
+        "usually temporary. Please try again later.",
+        "status": "UNAVAILABLE",
+    }
+}
+_BAD_KEY = {
+    "error": {
+        "code": 400,
+        "message": "API key not valid. Please pass a valid API key.",
+        "status": "INVALID_ARGUMENT",
+        "details": [
+            {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}
+        ],
+    }
+}
+
+
+def _fail_text(response: httpx.Response) -> str:
+    c = GeminiClassifier(
+        "K", "m", client=_client(lambda r: response), sleep=lambda s: None, retry_waits=()
+    )
+    with pytest.raises(AdapterError) as ei:
+        c.classify("x", ["a", "b"], "q")
+    return str(ei.value)
+
+
+def test_overload_json_becomes_short_korean_line_c71() -> None:
+    text = _fail_text(httpx.Response(503, json=_OVERLOAD))
+    assert text == (
+        "Gemini 호출 실패(구글 서버 일시 과부하 · HTTP 503 UNAVAILABLE: "
+        "This model is currently experiencing high demand)"
+    )
+    assert '{ "error"' not in text and '"error"' not in text and len(text) <= 120
+
+
+def test_rate_limit_json_gets_hint_c71() -> None:
+    body = {"error": {"code": 429, "message": "Quota exceeded.", "status": "RESOURCE_EXHAUSTED"}}
+    text = _fail_text(httpx.Response(429, json=body))
+    assert "구글 요청 한도 초과 · HTTP 429 RESOURCE_EXHAUSTED: Quota exceeded" in text
+
+
+def test_bad_key_json_keeps_api_key_invalid_token_c71() -> None:
+    from nsm.engine.key_watch import looks_like_key_error
+
+    text = _fail_text(httpx.Response(400, json=_BAD_KEY))
+    assert text == (
+        "Gemini 호출 실패(Gemini 키가 틀림 · HTTP 400 INVALID_ARGUMENT API_KEY_INVALID: "
+        "API key not valid)"
+    )
+    assert looks_like_key_error(AdapterError(text))
+
+
+def test_non_json_response_keeps_front_part_c71() -> None:
+    raw = "<html>\n  <body>Bad   Gateway " + "x" * 300
+    text = _fail_text(httpx.Response(502, text=raw))
+    assert text.startswith("Gemini 호출 실패(HTTP 502: <html> <body>Bad Gateway xxx")
+    assert len(text) < 160  # 앞 120자만
+    # 400인데 JSON이 아니어도 키 거절 글자가 있으면 설명과 토큰을 붙인다
+    text = _fail_text(httpx.Response(400, text="API key not valid"))
+    assert text.startswith("Gemini 호출 실패(Gemini 키가 틀림 · HTTP 400 API_KEY_INVALID: ")
+
+
+def test_retry_log_uses_same_summary_c71(caplog) -> None:
+    waits: list[float] = []
+    c = GeminiClassifier(
+        "K",
+        "m",
+        client=_client(lambda r: httpx.Response(503, json=_OVERLOAD)),
+        sleep=waits.append,
+        retry_waits=(1,),
+    )
+    with caplog.at_level("WARNING"), pytest.raises(AdapterError):
+        c.classify("x", ["a", "b"], "q")
+    assert waits == [1]
+    assert (
+        "Gemini 잠깐 실패(구글 서버 일시 과부하 · HTTP 503 UNAVAILABLE: This model" in caplog.text
+    )
+    assert '"error"' not in caplog.text
