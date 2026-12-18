@@ -399,3 +399,24 @@ def test_note_key_error_ignores_other_errors_and_survives_notifier_failure(ctx) 
 
     ctx.notifier.notify = boom
     kw.note_key_error(ctx, _auth_error())  # 터지지 않는다
+
+
+# ------------------------------------------------------------------ 새 실패 문구(C71)
+
+
+def test_new_gemini_failure_text_still_reads_as_key_error_c71() -> None:
+    text = (
+        "Gemini 호출 실패(Gemini 키가 틀림 · HTTP 400 INVALID_ARGUMENT API_KEY_INVALID: "
+        "API key not valid)"
+    )
+    assert kw.looks_like_key_error(RuntimeError(text))
+
+
+def test_classifier_switch_adds_ellipsis_only_when_cut_c71(ctx) -> None:
+    from nsm.runtime import _on_classifier_switch
+
+    _on_classifier_switch(ctx, "gemini", "claude", RuntimeError("가" * 121))
+    _on_classifier_switch(ctx, "gemini", "claude", RuntimeError("나" * 120))
+    long_body, short_body = (body for _, body, _ in ctx.notifier.calls[-2:])
+    assert long_body.endswith("가" * 120 + "…")
+    assert short_body.endswith("나" * 120) and "…" not in short_body

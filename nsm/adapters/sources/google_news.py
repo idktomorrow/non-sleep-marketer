@@ -6,6 +6,7 @@
   판정은 제목·매체 기준으로 한다(한국 기사 제목은 내용을 충분히 담는다).
 - 같은 보도자료를 여러 매체가 받아쓴 기사는 제목 낱말이 거의 같다. 해시를 제목 낱말 집합으로 만들어
   실행을 건너서도 한 번만 저장하고, 한 수집 안에서는 낱말 겹침이 큰 것도 하나만 남긴다.
+- 주제별 RSS가 429·5xx로 실패하면 3초 쉬고 딱 한 번 더 시도한다(C71). 404·파싱 오류는 다시 하지 않는다.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ RSS_URL = "https://news.google.com/rss/search?q={query}&hl=ko&gl=KR&ceid=KR:ko"
 ARTICLE_URL = "https://news.google.com/articles/{gid}"
 BATCH_URL = "https://news.google.com/_/DotsSplashUi/data/batchexecute"
 UA = {"User-Agent": "Mozilla/5.0"}
+RETRY_WAIT_S = 3.0  # 주제별 RSS가 429·5xx일 때 다시 시도하기 전 쉬는 초(C71)
 TITLE_OVERLAP = 0.6  # 제목 낱말 자카드 겹침이 이 이상이면 같은 기사로 본다(낱말 4개 이상일 때)
 # 네이버 검색 기간(ADR 0032)과 같은 뜻의 구글 검색 연산자와 허용 나이
 RECENT = {"1d": ("when:1d", 1), "1w": ("when:7d", 7), "1m": ("when:30d", 31)}
@@ -57,6 +59,14 @@ def _similar(a: set[str], b: set[str]) -> bool:
     if min(len(a), len(b)) < 4:  # 짧은 제목은 낱말 하나 차이가 다른 소식일 수 있어 똑같을 때만
         return a == b
     return len(a & b) / len(a | b) >= TITLE_OVERLAP
+
+
+def _retryable(e: Exception) -> bool:
+    """잠깐 쉬면 넘어갈 만한 실패: 429(요청 많음)와 5xx(서버 문제)만."""
+    if not isinstance(e, httpx.HTTPStatusError):
+        return False
+    code = e.response.status_code
+    return code == 429 or code >= 500
 
 
 def _strip_source(title: str, source: str) -> str:
@@ -239,6 +249,21 @@ class GoogleNewsSource:
         else:
             self._sleep(1.0)
 
+    def _stopping(self) -> bool:
+        return self._pacer is not None and self._pacer.is_stopping()
+
+    def _retry_wait(self) -> bool:
+        """다시 시도하기 전 3초 쉰다. 끄는 중이면(쉬는 중에 꺼져도) False. 실제 대기는 Pacer처럼
+        끄기 신호(stop_event)로 바로 깬다(C66)."""
+        if self._stopping():
+            return False
+        event = getattr(self._pacer, "stop_event", None)
+        if event is not None and self._sleep is time.sleep:
+            event.wait(RETRY_WAIT_S)
+        else:
+            self._sleep(RETRY_WAIT_S)
+        return not self._stopping()
+
     def _http_get(self, url: str) -> str:
         r = self.client.get(url, headers=UA)
         r.raise_for_status()
@@ -254,14 +279,26 @@ class GoogleNewsSource:
                 break
             if i:
                 self._pace()
-            q = f"{topic} {op}".strip()
+            url = RSS_URL.format(query=quote(f"{topic} {op}".strip()))
+            retried = False
             try:
-                xml = self._fetch(RSS_URL.format(query=quote(q)))
+                try:
+                    xml = self._fetch(url)
+                except Exception as e:
+                    if not _retryable(e):
+                        raise
+                    if not self._retry_wait():
+                        break  # 끄는 중이면 다시 시도하지 않고 나간다(C66)
+                    retried = True
+                    xml = self._fetch(url)
                 items += parse_news_rss(
                     xml, self.clock, min(per_topic, limit - len(items)), seen, max_age
                 )
             except Exception as e:  # noqa: BLE001  한 주제 실패가 다른 주제를 막지 않게
-                log.warning("구글 뉴스 수집 실패(%s): %s", topic, e)
+                if retried:
+                    log.warning("구글 뉴스 수집 실패(%s): %s (한 번 더 시도했음)", topic, e)
+                else:
+                    log.warning("구글 뉴스 수집 실패(%s): %s", topic, e)
         return items
 
     def fetch_body(self, url: str) -> str | None:

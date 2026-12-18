@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -176,3 +177,101 @@ def test_fetch_body_prefers_browser_reader_else_http(clock) -> None:
     body = "<meta charset=euc-kr><p>치이카와 소식</p>".encode("cp949")
     assert "치이카와 소식" in decode_html(body, None)
     assert "치이카와" in decode_html("치이카와".encode(), None)
+
+
+# ------------------------------------------------------------------ 429·5xx 한 번 더(C71)
+
+
+def _status_error(code: int) -> httpx.HTTPStatusError:
+    req = httpx.Request("GET", "https://news.google.com/rss/search")
+    return httpx.HTTPStatusError(
+        f"Client error '{code}'", request=req, response=httpx.Response(code, request=req)
+    )
+
+
+def _flaky(xml: str, codes: list[int]):
+    calls: list[str] = []
+
+    def fetch(url: str) -> str:
+        calls.append(url)
+        if codes:
+            raise _status_error(codes.pop(0))
+        return xml
+
+    return fetch, calls
+
+
+def test_collect_retries_429_once_then_gets_items_c71(fixtures_dir: Path, clock) -> None:
+    xml = (fixtures_dir / "sources" / "gnews_chiikawa.xml").read_text("utf-8")
+    fetch, calls = _flaky(xml, [429])
+    sleeps: list[float] = []
+    src = GoogleNewsSource(clock, fetch=fetch, sleep=sleeps.append)
+    items = src.collect(["치이카와"], 2)
+    assert len(items) == 2 and len(calls) == 2 and calls[0] == calls[1]
+    assert sleeps == [3.0]
+    fetch, calls = _flaky(xml, [503])  # 5xx도 같다
+    sleeps.clear()
+    assert len(GoogleNewsSource(clock, fetch=fetch, sleep=sleeps.append).collect(["a"], 2)) == 2
+    assert sleeps == [3.0] and len(calls) == 2
+
+
+def test_collect_gives_up_after_second_429_with_one_warning_c71(clock, caplog) -> None:
+    fetch, calls = _flaky("", [429, 429])
+    sleeps: list[float] = []
+    src = GoogleNewsSource(clock, fetch=fetch, sleep=sleeps.append)
+    with caplog.at_level(logging.WARNING, logger="nsm.adapters.sources.google_news"):
+        assert src.collect(["치이카와 극장판"], 5) == []
+    assert len(calls) == 2 and sleeps == [3.0]
+    warns = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warns) == 1
+    assert warns[0].startswith("구글 뉴스 수집 실패(치이카와 극장판): ")
+    assert warns[0].endswith("(한 번 더 시도했음)")
+
+
+def test_collect_does_not_retry_404_or_parse_errors_c71(clock, caplog) -> None:
+    fetch, calls = _flaky("", [404])
+    sleeps: list[float] = []
+    with caplog.at_level(logging.WARNING, logger="nsm.adapters.sources.google_news"):
+        assert GoogleNewsSource(clock, fetch=fetch, sleep=sleeps.append).collect(["a"], 5) == []
+        broken = GoogleNewsSource(clock, fetch=lambda u: "<rss", sleep=sleeps.append)
+        assert broken.collect(["b"], 5) == []
+    assert len(calls) == 1 and sleeps == []
+    assert "한 번 더" not in caplog.text
+
+
+def test_collect_stops_instead_of_retrying_when_shutting_down_c71(clock) -> None:
+    import threading
+
+    from nsm.adapters.sources.common import Pacer
+
+    stop = threading.Event()
+    stop.set()
+    fetch, calls = _flaky("", [429, 429, 429])
+    sleeps: list[float] = []
+    pacer = Pacer(1.0, 2.0, sleep=sleeps.append, stop_event=stop)
+    src = GoogleNewsSource(clock, fetch=fetch, sleep=sleeps.append, pacer=pacer)
+    assert src.collect(["a", "b"], 5) == []
+    assert len(calls) == 1 and sleeps == []  # 다시 시도도, 다음 주제도 없다
+
+
+def test_collect_skips_retry_when_stopped_during_wait_c71(clock) -> None:
+    import threading
+    import time
+
+    from nsm.adapters.sources.common import Pacer
+
+    stop = threading.Event()
+    fetch, calls = _flaky("", [429, 429])
+    # 쉬는 중에 끄기: 두 번째 요청을 보내지 않는다
+    src = GoogleNewsSource(
+        clock, fetch=fetch, sleep=lambda s: stop.set(), pacer=Pacer(1.0, 2.0, stop_event=stop)
+    )
+    assert src.collect(["a"], 5) == [] and len(calls) == 1
+    # 실제 time.sleep이면 끄기 신호로 바로 깬다(3초를 다 기다리지 않음)
+    stop2 = threading.Event()
+    fetch, calls = _flaky("", [429, 429])
+    src = GoogleNewsSource(clock, fetch=fetch, pacer=Pacer(1.0, 2.0, stop_event=stop2))
+    threading.Timer(0.2, stop2.set).start()
+    t0 = time.monotonic()
+    assert src.collect(["a"], 5) == []
+    assert time.monotonic() - t0 < 2.0 and len(calls) == 1
