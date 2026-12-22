@@ -256,10 +256,19 @@ const createMenu = await nsmNeed(pg, async () => {
   const post = await nsmMarkIcon(pg, null, '게시물', 0);
   return post ? { el: post, twoStep: false } : null;
 }, 20000, '"새로운 게시물"·"게시물" 메뉴 없음', 'ui');
+// 누르기 전에 이미 있던 "게시물" 아이콘 수: 예전 갈래에서 하위 메뉴가 아니라 왼쪽 "게시물"을 누르지 않게(리뷰)
+const postIcons = await pg.evaluate(() => Array.from(document.querySelectorAll('svg')).filter(s => {
+  const t = s.querySelector('title');
+  return s.getAttribute('aria-label') === '게시물' || (t && t.textContent === '게시물');
+}).map(s => s.closest('[role="button"], button, a')).filter(Boolean).length);
 await createMenu.el.click();
 if (createMenu.twoStep) {
-  const postItem = await nsmUntil(() => nsmMarkIcon(pg, null, '게시물', 0), 10000);
+  // 새로 생긴 "게시물"(하위 메뉴)만. 예전 화면은 누르기 전 0개라 예전과 같다
+  const postItem = await nsmUntil(() => nsmMarkIcon(pg, null, '게시물', postIcons), 10000);
   if (postItem) await postItem.click();
+} else {
+  // 한 번 누르기는 창이 떠야 맞게 누른 것. 엉뚱한 "게시물"을 눌렀으면 시간 초과가 아니라 화면 변경으로(리뷰)
+  await nsmNeed(pg, async () => (await pg.locator('[role="dialog"]').count()) > 0, 10000, '"게시물"을 눌렀으나 만들기 창이 뜨지 않음', 'ui');
 }
 // "알림 설정" 안내가 업로드 창 앞에 겹치면 닫는다(2026-10-18부터 뜸)
 await nsmDismissPrompts(pg);

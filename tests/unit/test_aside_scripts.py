@@ -289,13 +289,19 @@ def test_instagram_create_menu_has_old_and_new_paths_c72() -> None:
     js = instagram._PUBLISH
     menu = _between(js, "// 만들기 메뉴(C72", "await nsmDismissPrompts(pg);")
     # 한 번의 기다림 안에서 예전 이름을 먼저, 그다음 새 이름을 svg 이름으로만 찾는다
-    assert menu.count("nsmNeed(") == 1
-    assert menu.index("nsmMarkIcon(pg, null, '새로운 게시물', 0)") < menu.index(
+    find = _between(menu, "const createMenu", "const postIcons")
+    assert find.count("nsmNeed(") == 1
+    assert find.index("nsmMarkIcon(pg, null, '새로운 게시물', 0)") < find.index(
         "nsmMarkIcon(pg, null, '게시물', 0)"
     )
-    assert "'\"새로운 게시물\"·\"게시물\" 메뉴 없음', 'ui'" in menu
+    assert "'\"새로운 게시물\"·\"게시물\" 메뉴 없음', 'ui'" in find
     assert '"새로운 게시물" 메뉴 없음\'' not in js  # 예전 문구는 없다
-    # 두 번째 "게시물" 누르기는 예전 화면에서만
-    assert re.search(r"if \(createMenu\.twoStep\) \{\s*const postItem", menu)
+    # 두 번째 "게시물" 누르기는 예전 화면에서만, 누르기 전에 있던 "게시물"은 건너뛴다(리뷰)
+    two = _between(menu, "if (createMenu.twoStep) {", "} else {")
+    assert "nsmMarkIcon(pg, null, '게시물', postIcons)" in two
+    assert menu.index("const postIcons") < menu.index("await createMenu.el.click()")
+    # 한 번 누르기는 창이 떠야 한다. 안 뜨면 화면 변경(리뷰)
+    one = menu[menu.index("} else {") :]
+    assert "'\"게시물\"을 눌렀으나 만들기 창이 뜨지 않음', 'ui'" in one
     # 이 뒤의 업로드 흐름은 그대로: 파일 칸은 메뉴 다음
     assert js.index("// 만들기 메뉴(C72") < js.index('input[type="file"]')

@@ -33,8 +33,9 @@ def _menu_chunk() -> str:
     return src[a:b]
 
 
-# 가짜 화면: svg 아이콘(aria-label)과 그것을 감싼 버튼. 누른 버튼 이름을 log에 남긴다.
+# 가짜 화면: svg 아이콘(aria-label)과 그것을 감싼 버튼. 누른 버튼의 id(이름#번호)를 log에 남긴다.
 # SCN.icons: 처음 보이는 아이콘 이름들. SCN.submenu: "새로운 게시물"을 누르면 생기는 아이콘(예전 화면)
+# SCN.opens: 누르면 대화상자가 뜨는 아이콘 id(기본: 처음 아이콘 중 "게시물")
 _SCREEN = r"""
 let now = 0;
 Date.now = () => now;
@@ -42,11 +43,13 @@ globalThis.sleep = async (ms) => { now += ms || 0; };
 const SCN = __SCN__;
 const log = [];
 const icons = [];
+let dialogs = 0;
 const addIcon = (name) => {
-  const btn = { name, mark: null, setAttribute(k, v) { this.mark = v; } };
+  const btn = { id: name + '#' + icons.length, name, mark: null, setAttribute(k, v) { this.mark = v; } };
   icons.push({ getAttribute: (n) => (n === 'aria-label' ? name : null), querySelector: () => null, closest: () => btn });
 };
 (SCN.icons || []).forEach(addIcon);
+const opens = SCN.opens || icons.map(s => s.closest()).filter(b => b.name === '게시물').map(b => b.id);
 globalThis.document = {
   querySelectorAll: (sel) => (sel === 'svg' ? icons : []),
   body: { innerText: SCN.body || '' },
@@ -55,11 +58,14 @@ const pg = {
   url: () => 'https://www.instagram.com/',
   evaluate: async (fn, arg) => fn(arg),
   locator: (sel) => ({
+    count: async () => (sel === '[role="dialog"]' ? dialogs : 0),
     click: async () => {
       const key = (sel.match(/data-nsm-mark="([^"]+)"/) || [])[1];
       const hit = icons.map(s => s.closest()).find(b => b.mark === key);
-      log.push(hit ? hit.name : '?');
-      if (hit && hit.name === '새로운 게시물') (SCN.submenu || []).forEach(addIcon);
+      log.push(hit ? hit.id : '?');
+      if (!hit) return;
+      if (hit.name === '새로운 게시물') (SCN.submenu || []).forEach(addIcon);
+      if (opens.includes(hit.id)) dialogs += 1;
     },
   }),
 };
@@ -90,7 +96,7 @@ def _run(scn: dict[str, Any]) -> Any:
 
 def test_old_screen_clicks_new_post_then_post() -> None:
     log = _run({"icons": ["홈", "검색", "새로운 게시물", "프로필"], "submenu": ["게시물"]})
-    assert log == ["새로운 게시물", "게시물"]
+    assert log == ["새로운 게시물#2", "게시물#4"]
 
 
 def test_new_screen_clicks_the_left_post_menu_once() -> None:
@@ -107,17 +113,18 @@ def test_new_screen_clicks_the_left_post_menu_once() -> None:
         "광고",
         "설정",
     ]
-    assert _run({"icons": left}) == ["게시물"]
+    assert _run({"icons": left}) == ["게시물#6"]
 
 
 def test_old_menu_wins_when_both_are_on_screen() -> None:
+    # 리뷰: 두 번째 누르기는 이미 있던 왼쪽 "게시물"(#0)이 아니라 새로 생긴 하위 메뉴(#2)
     log = _run({"icons": ["게시물", "새로운 게시물"], "submenu": ["게시물"]})
-    assert log == ["새로운 게시물", "게시물"]
+    assert log == ["새로운 게시물#1", "게시물#2"]
 
 
 def test_old_screen_without_submenu_still_goes_on_after_ten_seconds() -> None:
     # 예전처럼: 하위 메뉴가 안 떠도 실패로 끝내지 않는다(다음 단계의 파일 입력 칸 기다리기가 판단)
-    assert _run({"icons": ["새로운 게시물"]}) == ["새로운 게시물"]
+    assert _run({"icons": ["새로운 게시물"]}) == ["새로운 게시물#0"]
 
 
 def test_no_menu_is_a_ui_error_with_both_names() -> None:
@@ -132,3 +139,11 @@ def test_feed_text_saying_post_is_not_a_menu() -> None:
     with pytest.raises(AsideError) as ei:
         _run({"icons": ["홈"], "body": "새 게시물 3개\n게시물"})
     assert ei.value.code == "ui"
+
+
+def test_one_click_that_opens_no_dialog_is_a_ui_error() -> None:
+    # 리뷰: 엉뚱한 "게시물"을 눌러 창이 안 뜨면 시간 초과가 아니라 화면 변경으로
+    with pytest.raises(AsideError) as ei:
+        _run({"icons": ["홈", "게시물"], "opens": []})
+    assert ei.value.code == "ui"
+    assert "만들기 창이 뜨지 않음" in str(ei.value)
