@@ -2,7 +2,7 @@
 
 화면 구조는 2026-10 기준 instagram.com 한국어 UI에서 확인했다. 화면이 바뀌면 여기 JS만 고친다.
 
-- 게시: 만들기 → 게시물 → 파일 → 자르기 **4:5** → 다음(편집) → 다음(캡션) → "Threads에 공유" 끄기 → 공유하기.
+- 게시: 만들기(예전 "새로운 게시물" → 게시물, 2026-12-22부터 왼쪽 "게시물" 한 번) → 파일 → 자르기 **4:5** → 다음(편집) → 다음(캡션) → "Threads에 공유" 끄기 → 공유하기.
   올린 뒤 글을 열어 이미지 비율이 4:5(0.8)인지 확인한다. 1:1로 잘리면 위쪽 "가상인물" 배지가 사라진다(1일차 검증).
 - 댓글 숨기기는 웹에 없다(ADR 0018) → capability에서 빠져 있고, 스팸은 사람 검토로 간다.
 - 게시물 ID(external_id)는 URL의 `/p/<code>/` 부분이다.
@@ -247,10 +247,29 @@ if (before) return { code: before.code, ratio: before.ratio, existing: true, bla
 await pg.goto('https://www.instagram.com/');
 const files = await nsmFiles();
 if (!files.length) throw new NsmError('ui', '인스타그램 게시에는 이미지가 필요함');
-const np = await nsmNeed(pg, () => nsmMarkIcon(pg, null, '새로운 게시물', 0), 20000, '"새로운 게시물" 메뉴 없음', 'ui');
-await np.click();
-const postItem = await nsmUntil(() => nsmMarkIcon(pg, null, '게시물', 0), 10000);
-if (postItem) await postItem.click();
+// 만들기 메뉴(C72, incidents/0019): 예전 화면은 "새로운 게시물" → "게시물" 두 번 누르기. 2026-12-22부터는
+// 왼쪽 메뉴 "게시물" 한 번에 "새 게시물 만들기" 창이 뜬다. 한 번의 기다림에서 둘을 함께 찾고, 예전 것을 먼저 본다.
+// nsmMarkIcon은 svg의 aria-label·<title>만 맞추므로 피드 글의 "게시물" 글자는 누르지 않는다
+const createMenu = await nsmNeed(pg, async () => {
+  const older = await nsmMarkIcon(pg, null, '새로운 게시물', 0);
+  if (older) return { el: older, twoStep: true };
+  const post = await nsmMarkIcon(pg, null, '게시물', 0);
+  return post ? { el: post, twoStep: false } : null;
+}, 20000, '"새로운 게시물"·"게시물" 메뉴 없음', 'ui');
+// 누르기 전에 이미 있던 "게시물" 아이콘 수: 예전 갈래에서 하위 메뉴가 아니라 왼쪽 "게시물"을 누르지 않게(리뷰)
+const postIcons = await pg.evaluate(() => Array.from(document.querySelectorAll('svg')).filter(s => {
+  const t = s.querySelector('title');
+  return s.getAttribute('aria-label') === '게시물' || (t && t.textContent === '게시물');
+}).map(s => s.closest('[role="button"], button, a')).filter(Boolean).length);
+await createMenu.el.click();
+if (createMenu.twoStep) {
+  // 새로 생긴 "게시물"(하위 메뉴)만. 예전 화면은 누르기 전 0개라 예전과 같다
+  const postItem = await nsmUntil(() => nsmMarkIcon(pg, null, '게시물', postIcons), 10000);
+  if (postItem) await postItem.click();
+} else {
+  // 한 번 누르기는 창이 떠야 맞게 누른 것. 엉뚱한 "게시물"을 눌렀으면 시간 초과가 아니라 화면 변경으로(리뷰)
+  await nsmNeed(pg, async () => (await pg.locator('[role="dialog"]').count()) > 0, 10000, '"게시물"을 눌렀으나 만들기 창이 뜨지 않음', 'ui');
+}
 // "알림 설정" 안내가 업로드 창 앞에 겹치면 닫는다(2026-10-18부터 뜸)
 await nsmDismissPrompts(pg);
 const fi = pg.locator('[role="dialog"] input[type="file"]').first();
