@@ -16,6 +16,7 @@ from typing import Any
 
 from nsm.domain.policy import local, local_day_bounds
 from nsm.engine.context import JobContext, JobResult
+from nsm.engine.feedback import feedback_status
 from nsm.store import queries
 from nsm.store.db import to_db
 
@@ -138,6 +139,8 @@ def build_report(ctx: JobContext) -> tuple[str, dict[str, Any]]:
             )
     else:
         lines.append("- 이번 주 협찬 게시물 없음")
+    # 원고 생성이 지금 성과를 주제 순서에 반영하는지(C73, ADR 0085). 기존 항목 뒤에 한 줄만 더한다
+    lines += ["", f"성과 피드백: {feedback_status(ctx).reason}"]
     lines.append("")
     summary = {
         "posts": len(posts),

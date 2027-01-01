@@ -290,6 +290,14 @@ class Settings(_Model):
     topic_weekly_limit: int = Field(
         default=2, ge=0
     )  # 주제(소재 묶음)마다 최근 7일 원고 수 상한. 0이면 없음
+    # 성과 → 자료 고르기 피드백(C73, ADR 0085). 반응이 문턱을 넘을 때만 켜져, 참여율이 평균 아래인 주제를
+    # 같은 조건의 다른 주제 뒤로 미룬다. 주간 상한·오늘 쓴 주제 규칙이 늘 먼저다. 끄면 예전 순서와 같다
+    feedback_enabled: bool = True
+    feedback_days: int = Field(default=28, ge=7, le=90)  # 성과를 볼 최근 일수
+    # 기간 안 모든 게시물의 좋아요+댓글+저장+공유 합계가 이보다 적으면 꺼진다(우연 학습 방지)
+    feedback_min_interactions: int = Field(default=50, ge=0)
+    # 주제별 참여율을 믿을 최소 게시 수. 이보다 적은 주제는 비교에서 빼고 새 주제처럼 기회를 준다
+    feedback_min_posts_per_topic: int = Field(default=5, ge=1)
     max_bodies_per_run: int = Field(default=24, ge=1, le=100)  # 수집 한 번에 원문을 읽는 자료 수
     # 댓글을 볼 최근 일수(스레드 등). 14일 전 글까지 5분마다 열면 하루 수천 번 페이지를 연다(C37, ADR 0062)
     comment_lookback_days: int = Field(default=7, ge=1, le=30)

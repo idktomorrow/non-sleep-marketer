@@ -91,6 +91,7 @@ from nsm.domain.policy import find_banned, local, local_day_bounds
 from nsm.engine import key_watch
 from nsm.engine.backup_copy import check_copy_dir, clean_path
 from nsm.engine.catch_up import activity_slots, caught_up_today, next_daily
+from nsm.engine.feedback import status_for
 from nsm.engine.generate import AUTO_PUBLISH_KEY, all_texts
 from nsm.engine.keyword import KeywordError, clean_keyword
 from nsm.engine.media_cleanup import remove_content_media
@@ -1407,10 +1408,16 @@ def create_app(state: AppState) -> FastAPI:
         followers = queries.follower_series(state.repo.db, since, tz())
         comment_stats = queries.comment_stats(state.repo.db, since)
         costs = queries.costs_by_day(state.repo.db, now - timedelta(days=14), tz())
+        # "무엇이 잘 됐나"(C73): 생성이 보는 것과 같은 기간·문턱으로 계산한다
+        s = state.get_config().settings
         return page(
             request,
             "performance.html",
             posts=queries.post_performance(state.repo.db),
+            feedback=status_for(state.repo.db, s, now),
+            breakdown=queries.performance_breakdown(
+                state.repo.db, now - timedelta(days=s.feedback_days), now
+            ),
             followers=followers,
             comment_stats=comment_stats,
             costs=costs,
