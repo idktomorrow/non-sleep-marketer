@@ -173,3 +173,11 @@ def test_untried_topic_does_not_beat_proven_one(ctx: JobContext) -> None:
     # 원두(성과 있음, 평균보다 낮음) vs 홈카페(기록 없음): 기록 없는 쪽은 평균 x 0.8로 본다
     assert UNTRIED_TOPIC_FACTOR < 1
     assert s["recommended"].index("핸드드립") == 0
+
+
+def test_report_ends_with_feedback_status_line(ctx: JobContext) -> None:
+    """C73: 기존 항목 뒤에 성과 피드백 상태 한 줄. 반응 113건이지만 주제마다 게시가 5건 미만이라 꺼짐."""
+    text, _ = build_report(ctx)
+    lines = text.rstrip().splitlines()
+    assert lines[-1] == "성과 피드백: 꺼짐: 표본 5건 이상 주제 0개 < 2"
+    assert text.index("## 협찬(광고) 게시물") < text.index("성과 피드백:")  # 기존 항목 뒤

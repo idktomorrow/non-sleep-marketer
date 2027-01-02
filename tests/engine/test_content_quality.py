@@ -9,8 +9,9 @@ from nsm.domain.models import Classification, ContentBrief, SourceItem
 from nsm.domain.quality import fact_count, rule_violations, same_event, title_tokens
 from nsm.engine.collect import run_collect
 from nsm.engine.context import JobContext
+from nsm.engine.feedback import FeedbackStatus
 from nsm.engine.generate import AUTO_PUBLISH_KEY, run_generate
-from nsm.engine.material import DUPLICATE_EVENT
+from nsm.engine.material import DUPLICATE_EVENT, pick_material
 from nsm.store.repo import Repository
 from tests.fakes import FakeClassifier, FakeNotifier, FakeSource, FakeTextGenerator
 
@@ -414,3 +415,64 @@ def test_instructions_treat_box_office_as_same_news_and_require_topic_at_center(
     assert "글의 중심 소재" in relevance_instruction(
         ctx
     ) and "지나가며 언급" in relevance_instruction(ctx)
+
+
+# ---------------------------------------------------------------- 성과 피드백(C73, ADR 0085)
+
+
+def _feedback_ctx(db, clock, app_config, limit: int = 0, bean_today: bool = False) -> JobContext:
+    """핸드드립(오래 안 씀)·원두(최근 씀) 자료가 하나씩. 피드백 없이 고르면 핸드드립이 먼저."""
+    now = clock.now()
+    by_text = {
+        f"드립 소식\n{LONG}": Classification(label="핸드드립", confidence=0.9),
+        f"원두 소식\n{LONG}": Classification(label="원두", confidence=0.9),
+    }
+    cfg = _settings(app_config, protect_count=0, topic_weekly_limit=limit)
+    c = _ctx(db, clock, cfg, [_item("s1", "드립 소식"), _item("s2", "원두 소식")], by_text=by_text)
+    _seed_content(c, "a1", "핸드드립", "info", now - timedelta(days=3))
+    _seed_content(c, "b1", "원두", "info", now - timedelta(days=1))
+    if bean_today:  # 원두를 오늘 썼다
+        c.repo.db.execute(
+            "UPDATE contents SET created_at = ?, updated_at = ? WHERE id = 'b1'", [now, now]
+        )
+    run_collect(c)
+    return c
+
+
+def _status(on: bool) -> FeedbackStatus:
+    # 원두가 평균 이상, 핸드드립이 평균 미만
+    return FeedbackStatus(
+        on=on, reason="test", topic_rate={"핸드드립": 0.01, "원두": 0.1}, avg_rate=0.05
+    )
+
+
+def test_feedback_off_keeps_the_old_order(db, clock, app_config) -> None:
+    c = _feedback_ctx(db, clock, app_config)
+    assert pick_material(c)[0] == "핸드드립"
+    assert pick_material(c, feedback=_status(on=False))[0] == "핸드드립"
+
+
+def test_feedback_on_moves_above_average_topic_ahead(db, clock, app_config, caplog) -> None:
+    c = _feedback_ctx(db, clock, app_config)
+    with caplog.at_level("INFO", logger="nsm.engine.material"):
+        assert pick_material(c, feedback=_status(on=True))[0] == "원두"
+    assert "주제 '원두'를 성과로 앞당김" in caplog.text
+
+
+def test_weekly_limit_and_today_still_beat_performance(db, clock, app_config) -> None:
+    # 원두가 이번 주 상한(1건)에 닿았으면 성과가 좋아도 뒤로
+    c = _feedback_ctx(db, clock, app_config, limit=1)
+    c.repo.db.execute("DELETE FROM contents WHERE id = 'a1'")  # 핸드드립은 이번 주 0건
+    assert pick_material(c, feedback=_status(on=True))[0] == "핸드드립"
+    # 원두를 오늘 이미 썼으면 성과가 좋아도 뒤로
+    db.execute("DELETE FROM contents")
+    db.execute("DELETE FROM source_items")
+    c = _feedback_ctx(db, clock, app_config, bean_today=True)
+    assert pick_material(c, feedback=_status(on=True))[0] == "핸드드립"
+
+
+def test_generate_logs_feedback_reason_each_run(db, clock, app_config, caplog) -> None:
+    c = _feedback_ctx(db, clock, app_config)
+    with caplog.at_level("INFO", logger="nsm.engine.generate"):
+        run_generate(c, manual=True)
+    assert "성과 피드백: 꺼짐: 최근 28일 반응 0건 < 50" in caplog.text

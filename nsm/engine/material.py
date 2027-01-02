@@ -6,6 +6,7 @@
    1차는 코드(제목 낱말 겹침, 페르소나 주제 낱말은 제외), 2차는 분류기(0원)에게 "같은 소식인가"를 한 묶음으로
    묻는다. 판정은 기록해 같은 자료를 다시 묻지 않고, 같은 소식이면 `used_in_content_id = duplicate_event`.
 3. 주제(소재 묶음)마다 최근 7일 원고 수가 `topic_weekly_limit` 이상이면 뒤로 미룬다. 가장 오래 안 쓴 주제부터.
+   성과 피드백이 켜져 있으면(C73, ADR 0085) 공정성 키 뒤, "오래 안 쓴" 앞에 성과 등급을 끼운다.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from nsm.domain.policy import local_day_bounds
 from nsm.domain.quality import same_event, title_tokens
 from nsm.engine.collect import _who, excluded_word
 from nsm.engine.context import JobContext
+from nsm.engine.feedback import FeedbackStatus
 
 log = logging.getLogger(__name__)
 
@@ -100,9 +102,11 @@ def _model_duplicates(
 
 
 def pick_material(
-    ctx: JobContext, per_content: int = 3
+    ctx: JobContext, per_content: int = 3, feedback: FeedbackStatus | None = None
 ) -> tuple[str, list[tuple[SourceItem, float]]] | None:
-    """쓸 자료 묶음: (페르소나 주제, [(자료, 관련성)...]) 또는 None(쓸 자료 없음)."""
+    """쓸 자료 묶음: (페르소나 주제, [(자료, 관련성)...]) 또는 None(쓸 자료 없음).
+
+    `feedback`이 없거나 꺼져 있으면 성과 등급이 모두 0이라 예전 순서와 똑같다(C73)."""
     s = ctx.config.settings
     now = ctx.clock.now()
     words = s.collect.exclude_words
@@ -144,7 +148,7 @@ def pick_material(
         return None
 
     # 3. 주제 순서: 주간 상한 아래인 주제 먼저, 오늘 아직 안 쓴 주제 먼저(같은 주제 하루 두 번 방지, C34),
-    #    그다음 가장 오래 안 쓴 주제
+    #    그다음 성과 등급(피드백이 켜졌을 때만 평균 미만 주제가 1, C73), 그다음 가장 오래 안 쓴 주제
     last_used = ctx.repo.persona_topic_last_used()
     weekly = ctx.repo.persona_topic_counts_since(now - timedelta(days=7))
     day_start, _ = local_day_bounds(now, ctx.tz)
@@ -152,11 +156,17 @@ def pick_material(
     epoch = datetime.min.replace(tzinfo=now.tzinfo)
     limit = s.topic_weekly_limit
 
-    def order(t: str) -> tuple:
+    def order(t: str, with_grade: bool = True) -> tuple:
         over = bool(limit) and weekly.get(t, 0) >= limit
-        return (over, t in today, last_used.get(t, epoch), -len(groups[t]))
+        grade = feedback.grade(t) if feedback is not None and with_grade else 0
+        return (over, t in today, grade, last_used.get(t, epoch), -len(groups[t]))
 
-    for topic in sorted(groups, key=order):
+    topics = sorted(groups, key=order)
+    if feedback is not None and feedback.on:
+        plain = sorted(groups, key=lambda t: order(t, with_grade=False))
+        if topics[0] != plain[0]:
+            log.info("주제 '%s'를 성과로 앞당김", topics[0])
+    for topic in topics:
         if limit and weekly.get(topic, 0) >= limit:
             log.info(
                 "주제 '%s'는 최근 7일 원고 %d건으로 주간 상한에 닿아 뒤로 미룸",

@@ -54,6 +54,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; }
 .badge { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 9px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
 .badge.warn { background: var(--warn-bg); color: var(--warn); } .badge.bad { background: var(--bad-bg); color: var(--bad); }
 .badge.ok { background: var(--ok-bg); color: var(--ok); } .badge.gray { background: #eef0f3; color: var(--muted); }
+table.perf-breakdown tr.thin td { opacity: .55; }  /* 표본 부족 줄(C73) */
 .notice { border-radius: 10px; padding: 10px 14px; margin: 10px 0; }
 .notice.warn { background: var(--warn-bg); color: var(--warn); } .notice.bad { background: var(--bad-bg); color: var(--bad); }
 .notice.info { background: var(--accent-soft); color: var(--fg); }

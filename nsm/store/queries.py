@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -143,6 +144,68 @@ def posts_between(db: Database, start: datetime, end: datetime) -> list[dict[str
         r["published_at"] = from_db(r["published_at"])
         r["captured_at"] = from_db(r["captured_at"]) if r["captured_at"] else None
     return rows
+
+
+HOOK_BUCKETS = ("20자 이하", "21~40자", "41자 이상")
+HOOK_FIELD = {"instagram": "instagram_caption", "threads": "threads_text"}
+
+
+def hook_bucket(platform: str, generated: Any) -> str:
+    """원고 JSON에서 그 플랫폼 글의 첫 줄(훅) 길이 구간. JSON이 깨졌거나 글이 비면 "(없음)"."""
+    from nsm.engine.feedback import NO_HOOK, hook_of  # 늦은 import: feedback이 이 모듈을 쓴다
+
+    try:
+        data = json.loads(generated) if isinstance(generated, str) else generated
+        text = data.get(HOOK_FIELD.get(platform, ""), "") if isinstance(data, dict) else ""
+    except ValueError:
+        return NO_HOOK
+    hook = hook_of(text if isinstance(text, str) else "")
+    if not hook:
+        return NO_HOOK
+    n = len(hook)
+    return HOOK_BUCKETS[0] if n <= 20 else HOOK_BUCKETS[1] if n <= 40 else HOOK_BUCKETS[2]
+
+
+def performance_breakdown(db: Database, start: datetime, end: datetime) -> dict[str, list[dict]]:
+    """기간 [start, end) 게시물의 최신 지표를 플랫폼별로 주제·형식·훅 길이로 묶는다(C73).
+
+    행: platform, key, posts, avg_views, avg_interactions, engagement(합계 반응/합계 조회, 조회 0이면 None).
+    조회가 NULL인 글(플랫폼이 안 알려 줬거나 아직 안 읽음)은 뺀다. 게시 수 많은 순, 훅은 구간 순.
+    """
+    posts = [p for p in posts_between(db, start, end) if p["views"] is not None]
+    keyers = {
+        "by_topic": lambda p: p["persona_topic"] or "(주제 없음)",
+        "by_template": lambda p: p["template"] or "-",
+        "by_hook": lambda p: hook_bucket(p["platform"], p["generated"]),
+    }
+    out: dict[str, list[dict]] = {}
+    for name, key_of in keyers.items():
+        groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for p in posts:
+            groups.setdefault((p["platform"], key_of(p)), []).append(p)
+        rows = []
+        for (platform, key), ps in groups.items():
+            acts = [
+                sum(int(p[k] or 0) for k in ("likes", "comments", "saves", "shares")) for p in ps
+            ]
+            seen = sum(int(p["views"]) for p in ps)
+            rows.append(
+                {
+                    "platform": platform,
+                    "key": key,
+                    "posts": len(ps),
+                    "avg_views": seen / len(ps),
+                    "avg_interactions": sum(acts) / len(ps),
+                    "engagement": sum(acts) / seen if seen > 0 else None,
+                }
+            )
+        if name == "by_hook":
+            order = {k: i for i, k in enumerate(HOOK_BUCKETS)}
+            rows.sort(key=lambda r: (r["platform"], order.get(r["key"], len(order))))
+        else:
+            rows.sort(key=lambda r: (r["platform"], -r["posts"], r["key"]))
+        out[name] = rows
+    return out
 
 
 def follower_change(db: Database, start: datetime, end: datetime) -> dict[str, tuple[int, int]]:

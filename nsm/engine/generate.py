@@ -25,6 +25,7 @@ from nsm.domain.policy import (
 )
 from nsm.domain.quality import FUTURE_AS_PAST, fact_count, normalize_bullets, rule_violations
 from nsm.engine.context import JobContext, JobResult
+from nsm.engine.feedback import FeedbackStatus, feedback_status
 from nsm.engine.key_watch import note_key_error
 from nsm.engine.material import pick_material
 from nsm.ports import AdapterError
@@ -74,10 +75,21 @@ def all_texts(gen: GeneratedContent) -> list[str]:
 
 
 def _pick_material(
-    ctx: JobContext,
+    ctx: JobContext, feedback: FeedbackStatus | None = None
 ) -> tuple[str, list[tuple[SourceItem, float]]] | None:
     """쓸 자료 묶음(C31: 빈약한 자료·이미 올린 소식·소재 쏠림을 거른다, nsm/engine/material.py)."""
-    return pick_material(ctx, SOURCES_PER_CONTENT)
+    return pick_material(ctx, SOURCES_PER_CONTENT, feedback)
+
+
+def _feedback(ctx: JobContext) -> FeedbackStatus | None:
+    """실행마다 성과 피드백 상태를 한 번 계산해 로그에 남긴다(C73). 계산이 실패하면 꺼진 것으로 본다."""
+    try:
+        status = feedback_status(ctx)
+    except Exception as e:  # noqa: BLE001  성과 집계가 원고 생성을 막지 않게
+        log.warning("성과 피드백: 꺼짐(계산 실패: %s)", e)
+        return None
+    log.info("성과 피드백: %s", status.reason)
+    return status
 
 
 def _add_background(ctx: JobContext, gen: GeneratedContent, result: JobResult) -> GeneratedContent:
@@ -175,6 +187,7 @@ def run_generate(ctx: JobContext, manual: bool = False) -> JobResult:
     created: list[str] = []
     # 그날 목표와 멈춘 이유(C46): 목표에 못 미쳐 끝나도 실행 기록에서 이유를 알 수 있게
     result.counts["target"] = target
+    feedback = _feedback(ctx)
     while True:
         made_today = ctx.repo.count_contents_between(start, end)
         if made_today >= target:
@@ -189,7 +202,7 @@ def run_generate(ctx: JobContext, manual: bool = False) -> JobResult:
             result.counts["cost_cap_hit"] = True
             result.counts["stopped"] = "cost_cap"
             break
-        material = _pick_material(ctx)
+        material = _pick_material(ctx, feedback)
         if material is None:
             result.skipped = "" if created else "쓸 자료 없음(관련 자료 수집 필요)"
             result.counts["stopped"] = "no_material"

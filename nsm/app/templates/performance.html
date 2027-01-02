@@ -13,6 +13,31 @@
     <span class="muted small">평균 자동 응답 {{ summary.avg_minutes if summary.avg_minutes is not none else '-' }}분</span></div>
 </div>
 
+<h2>무엇이 잘 됐나 (최근 {{ feedback.days }}일)</h2>
+<div class="panel feedback-card">
+  <p style="margin-top:0"><b>성과 피드백</b> <span class="badge {{ 'ok' if feedback.on else 'gray' }}">{{ '켜짐' if feedback.on else '꺼짐' }}</span> <span class="small">{{ feedback.reason }}</span></p>
+  <p class="small muted" style="margin-bottom:0">반응 {{ '{:,}'.format(feedback.interactions) }} / {{ '{:,}'.format(feedback.min_interactions) }} · 표본 {{ feedback.min_posts }}건 이상 주제 {{ feedback.qualified_topics }}개 / {{ feedback.min_topics }}개.
+  {% if feedback.topic_rate %}<br>주제별 참여율(두 플랫폼 합산, 원고 만들기가 보는 값): {% for t, rate in feedback.topic_rate|dictsort %}<span class="nowrap">{{ t }} {{ '%.1f%%'|format(rate * 100) }}{% if rate < feedback.avg_rate %} (평균 아래){% endif %}</span>{% if not loop.last %} · {% endif %}{% endfor %} · 평균 {{ '%.1f%%'|format(feedback.avg_rate * 100) }}.{% endif %}
+  켜지면 원고 만들기가 참여율이 평균 아래인 주제를 같은 조건의 다른 주제 뒤로 미룹니다(주간 상한·오늘 쓴 주제 규칙이 먼저). 형식과 첫 줄 길이는 여기서 보기만 합니다.</p>
+</div>
+{% set template_ko = {'info': '정보형', 'list': '리스트형', 'compare': '비교형'} %}
+{% for name, title, col in [('by_topic', '주제별', '주제'), ('by_template', '형식별', '형식'), ('by_hook', '첫 줄(훅) 길이별', '첫 줄 길이')] %}
+<h3>{{ title }}</h3>
+{% set rows = breakdown[name] %}
+{% if rows %}
+<div class="table-wrap"><table class="stack perf-breakdown"><thead><tr><th>플랫폼</th><th>{{ col }}</th><th class="num">게시 수</th><th class="num">평균 조회</th><th class="num">평균 반응</th><th class="num">참여율</th></tr></thead>
+<tbody>{% for r in rows %}{% set thin = (feedback.topic_posts.get(r.key, 0) if name == 'by_topic' else r.posts) < feedback.min_posts %}<tr{% if thin %} class="thin"{% endif %}>
+<td data-label="플랫폼">{{ r.platform|ko_platform }}</td>
+<td class="wide" data-label="{{ col }}">{{ template_ko.get(r.key, r.key) if name == 'by_template' else r.key }}{% if thin %} <span class="badge gray">표본 부족</span>{% endif %}</td>
+<td class="num" data-label="게시 수">{{ r.posts }}</td>
+<td class="num" data-label="평균 조회">{{ '%.1f'|format(r.avg_views) }}</td>
+<td class="num" data-label="평균 반응">{{ '%.1f'|format(r.avg_interactions) }}</td>
+<td class="num" data-label="참여율">{{ '%.1f%%'|format(r.engagement * 100) if r.engagement is not none else '-' }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p class="muted">최근 {{ feedback.days }}일에 조회가 기록된 게시물이 없습니다.</p>{% endif %}
+{% endfor %}
+<p class="muted small">참여율 = (좋아요+댓글+저장+공유) 합계 ÷ 조회 합계. 게시 {{ feedback.min_posts }}건 미만인 줄은 흐리게 보이며, 우연일 수 있어 믿지 않습니다. 주제는 두 플랫폼 게시 수를 합쳐 셉니다(원고 만들기와 같은 기준).</p>
+
 <h2>게시물별 (최신 지표)</h2>
 {% if posts %}
 {% set cols = [('views', '조회'), ('reach', '도달'), ('impressions', '노출'), ('likes', '좋아요'), ('comments', '댓글'), ('saves', '저장'), ('shares', '공유')] %}
